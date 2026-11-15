@@ -1,10 +1,12 @@
 import Link from "next/link";
+import Image from "next/image";
 import { Suspense, type ReactNode } from "react";
 import { connection } from "next/server";
 import {
   CalendarDays,
   CircleAlert,
   Clock,
+  ImageDown,
   MapPin,
   Ticket,
   Users,
@@ -12,7 +14,11 @@ import {
 } from "lucide-react";
 
 import { EventStatusBadge } from "@/components/events/status-badge";
+import { MarkdownContent } from "@/components/events/markdown-content";
+import { MeetingAccessPanel } from "@/components/events/meeting-access-panel";
+import { VirtualBackgroundButton } from "@/components/events/virtual-background-button";
 import { PublicRegistrationForm } from "@/components/registration/public-registration-form";
+import { SelfCheckInPanel } from "@/components/attendance/self-check-in-panel";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
@@ -23,9 +29,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { getCurrentUser } from "@/lib/auth/session";
 import { isAppError } from "@/lib/errors";
 import { formatCurrency, formatDateTime, formatNumber } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { getSelfCheckInState } from "@/services/attendance";
+import { getConfirmedAttendeeAccess } from "@/services/attendee";
 import { getPublicEventBySlug, type PublicEventDetail } from "@/services/event";
+import { getMeetingAccess } from "@/services/meeting-access";
 
 const TYPE_LABELS: Record<PublicEventDetail["type"], string> = {
   ONLINE: "Online",
@@ -54,9 +65,18 @@ export default function PublicEventPage({
           <Link href="/" className="font-heading text-sm font-semibold">
             Eventra
           </Link>
-          <span className="text-xs text-muted-foreground">
-            Halaman pendaftaran event
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="hidden text-xs text-muted-foreground sm:inline">
+              Halaman pendaftaran event
+            </span>
+            <Link
+              href="/my-tickets"
+              className={buttonVariants({ variant: "ghost", size: "sm" })}
+            >
+              <Ticket className="size-4" />
+              Tiket Saya
+            </Link>
+          </div>
         </div>
       </header>
 
@@ -97,6 +117,13 @@ async function PublicEventSection({
   }
 
   const hasStarted = event.hasStarted;
+  const currentUser = await getCurrentUser();
+  const selfCheckIn = await getSelfCheckInState(event.id, currentUser);
+  const meetingAccess = await getMeetingAccess(event.id, currentUser);
+  const attendeeAccess = await getConfirmedAttendeeAccess(
+    event.id,
+    currentUser,
+  );
   const usedPercent =
     event.quota === null || event.quota === 0
       ? null
@@ -107,6 +134,20 @@ async function PublicEventSection({
 
   return (
     <div className="space-y-8">
+      {event.coverImageUrl ? (
+        <div className="relative aspect-[16/7] w-full overflow-hidden rounded-2xl bg-muted ring-1 ring-foreground/10">
+          <Image
+            src={event.coverImageUrl}
+            alt={`Banner ${event.title}`}
+            fill
+            priority
+            unoptimized
+            sizes="(max-width: 1024px) 100vw, 1024px"
+            className="object-cover"
+          />
+        </div>
+      ) : null}
+
       <div className="space-y-4 rounded-2xl bg-background p-6 ring-1 ring-foreground/10 md:p-8">
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <span>{event.tenant.name}</span>
@@ -159,9 +200,7 @@ async function PublicEventSection({
             </CardHeader>
             <CardContent className="pt-4">
               {event.description ? (
-                <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
-                  {event.description}
-                </p>
+                <MarkdownContent content={event.description} />
               ) : (
                 <p className="text-sm text-muted-foreground">
                   Detail acara akan diumumkan oleh penyelenggara.
@@ -254,7 +293,61 @@ async function PublicEventSection({
           </Card>
         </div>
 
-        <div className="lg:sticky lg:top-6">
+        <div className="space-y-4 lg:sticky lg:top-6">
+          {attendeeAccess.virtualBackgroundUrl ? (
+            <Card>
+              <CardHeader className="border-b">
+                <CardTitle className="flex items-center gap-2">
+                  <ImageDown className="size-4 text-primary" />
+                  Virtual background
+                </CardTitle>
+                <CardDescription>
+                  Khusus peserta terkonfirmasi.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 pt-4">
+                <p className="text-sm text-muted-foreground">
+                  Gunakan latar resmi acara ini saat meeting berlangsung.
+                </p>
+                <VirtualBackgroundButton
+                  url={attendeeAccess.virtualBackgroundUrl}
+                  className="w-full"
+                />
+                <Link
+                  href="/my-tickets"
+                  className={cn(
+                    buttonVariants({ variant: "ghost", size: "sm" }),
+                    "w-full",
+                  )}
+                >
+                  <Ticket className="size-4" />
+                  Lihat tiket & QR saya
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+          <MeetingAccessPanel
+            access={meetingAccess}
+            timeZone={event.timezone}
+            platformLabel={
+              event.onlinePlatform
+                ? (PLATFORM_LABELS[event.onlinePlatform] ?? "Platform online")
+                : "Platform online"
+            }
+            loginHref={`/login?next=${encodeURIComponent(
+              `/${tenantSlug}/${eventSlug}`,
+            )}`}
+          />
+          {selfCheckIn.eventEligible && selfCheckIn.sessionOpen ? (
+            <SelfCheckInPanel
+              eventId={event.id}
+              state={selfCheckIn}
+              timeZone={event.timezone}
+              loginHref={`/login?next=${encodeURIComponent(
+                `/${tenantSlug}/${eventSlug}`,
+              )}`}
+            />
+          ) : null}
           <RegistrationPanel event={event} started={hasStarted} />
         </div>
       </div>

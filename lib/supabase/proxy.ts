@@ -68,8 +68,12 @@ export async function updateSession(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const isDashboard =
     pathname === "/dashboard" || pathname.startsWith("/dashboard/");
+  // `/my-tickets` is the attendee portal; proxy only performs the optimistic
+  // redirect. The page re-checks the session and redirects on its own.
+  const isMyTickets =
+    pathname === "/my-tickets" || pathname.startsWith("/my-tickets/");
 
-  if (isDashboard && !isAuthenticated) {
+  if ((isDashboard || isMyTickets) && !isAuthenticated) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
     loginUrl.search = "";

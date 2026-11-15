@@ -1,3 +1,5 @@
+import { connection } from "next/server";
+
 import { getDashboardTenant } from "@/lib/auth/tenant";
 import { Badge } from "@/components/ui/badge";
 
@@ -14,6 +16,11 @@ const ROLE_LABELS: Record<string, string> = {
  * must stay inside a <Suspense> boundary in the dashboard layout.
  */
 export async function TenantBadge() {
+  // Session verification reads the JWT expiry against the current clock, which
+  // Cache Components flags during the prerender pass. Opt into request-time
+  // rendering before doing any auth/DB work.
+  await connection();
+
   const tenant = await getDashboardTenant();
 
   if (!tenant) {

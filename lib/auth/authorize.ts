@@ -14,6 +14,17 @@ export const EVENT_MANAGER_ROLES = [
   "ORGANIZER",
 ] as const satisfies readonly TenantRole[];
 
+/**
+ * Roles allowed to operate the D-Day scanner and view attendance. Staff are
+ * included so check-in volunteers do not need organizer privileges.
+ */
+export const CHECK_IN_OPERATOR_ROLES = [
+  "OWNER",
+  "ADMIN",
+  "ORGANIZER",
+  "STAFF",
+] as const satisfies readonly TenantRole[];
+
 /** Any active tenant member may read the tenant's event list. */
 export const TENANT_MEMBER_ROLES = [
   "OWNER",

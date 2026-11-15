@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { ChevronLeft, CircleAlert } from "lucide-react";
 
 import { EventForm } from "@/components/events/event-form";
@@ -45,6 +46,8 @@ export default function NewEventPage() {
 }
 
 async function NewEventSection() {
+  await connection();
+
   const tenant = await getDashboardTenant();
 
   if (!tenant) {
@@ -60,7 +63,7 @@ async function NewEventSection() {
     );
   }
 
-  return <EventForm tenantId={tenant.id} />;
+  return <EventForm mode="create" tenantId={tenant.id} />;
 }
 
 function FormSkeleton() {

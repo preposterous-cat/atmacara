@@ -1,10 +1,11 @@
 "use server";
 
-import type { AuthError, User as SupabaseUser } from "@supabase/supabase-js";
+import type { User as SupabaseUser } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
-import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { getSiteOrigin } from "@/lib/auth/site-url";
+import { mapSignUpError } from "@/lib/auth/signup-errors";
 import { syncSupabaseUser } from "@/lib/auth/sync-user";
 import { createClient } from "@/lib/supabase/server";
 
@@ -48,39 +49,9 @@ const signUpSchema = z.object({
 });
 
 /**
- * Absolute origin used for Supabase email confirmation / OAuth callbacks.
- * In production, set NEXT_PUBLIC_SITE_URL so links never depend on headers.
+ * Mirrors the Supabase identity into `public.users`; keeps the previous
+ * behaviour of failing the sign-in if the local row cannot be written.
  */
-async function getSiteOrigin() {
-  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, "");
-
-  const headerStore = await headers();
-  const host =
-    headerStore.get("x-forwarded-host") ?? headerStore.get("host");
-
-  if (!host) return "http://localhost:3000";
-
-  const protocol =
-    headerStore.get("x-forwarded-proto") ??
-    (process.env.NODE_ENV === "production" ? "https" : "http");
-
-  return `${protocol}://${host}`;
-}
-
-function mapSignUpError(error: AuthError): string {
-  if (error.status === 429) {
-    return "Terlalu banyak percobaan. Silakan coba lagi beberapa saat lagi.";
-  }
-  if (error.code === "weak_password") {
-    return "Password terlalu lemah. Gunakan kombinasi huruf dan angka.";
-  }
-  if (error.code === "signup_disabled") {
-    return "Pendaftaran akun sedang dinonaktifkan.";
-  }
-  return "Pendaftaran gagal. Periksa kembali data Anda.";
-}
-
 async function mirrorUser(user: SupabaseUser): Promise<boolean> {
   try {
     await syncSupabaseUser(user);

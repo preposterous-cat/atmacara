@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
+import { connection } from "next/server";
 import {
   CalendarPlus,
   CalendarRange,
@@ -65,6 +66,8 @@ export default function DashboardPage() {
 }
 
 async function EventsSection() {
+  await connection();
+
   const tenant = await getDashboardTenant();
 
   if (!tenant) {

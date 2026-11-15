@@ -34,13 +34,24 @@ export default function Home() {
             <CalendarDays className="size-5 text-primary" />
             Eventra
           </span>
-          <Link
-            href="/dashboard"
-            className={buttonVariants({ variant: "outline" })}
-          >
-            Masuk Dashboard
-          </Link>
-        </div>
+          <nav className="flex items-center gap-2">
+            <Link
+              href="/my-tickets"
+              className={cn(
+                buttonVariants({ variant: "ghost" }),
+                "gap-2",
+              )}
+            >
+              <Ticket className="size-4" />
+              Tiket Saya
+            </Link>
+            <Link
+              href="/dashboard"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              Masuk Dashboard
+            </Link>
+          </nav>        </div>
       </header>
 
       <main className="flex flex-1 flex-col bg-muted/30">

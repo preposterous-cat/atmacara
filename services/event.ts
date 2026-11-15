@@ -13,6 +13,7 @@ import type {
 } from "@/lib/generated/prisma/enums";
 import { isUniqueViolation } from "@/lib/prisma-errors";
 import { prisma } from "@/lib/prisma";
+import { sanitizeMarkdown } from "@/lib/markdown";
 
 // ============================================================================
 //  TYPES
@@ -54,6 +55,7 @@ export interface CreateEventInput {
   mapsUrl?: string | null;
 
   coverImageUrl?: string | null;
+  virtualBackgroundUrl?: string | null;
   themeColor?: string | null;
 
   isPublic?: boolean;
@@ -115,6 +117,23 @@ export interface ListEventsResult {
   total: number;
   page: number;
   pageSize: number;
+}
+
+/**
+ * Authorized dashboard projection used by the detail and edit pages. Includes
+ * fields that must never reach the public landing page (meeting credentials)
+ * and the optimistic-lock version for concurrent edits.
+ */
+export interface EventDetail extends EventSummary {
+  summary: string | null;
+  description: string | null;
+  onlinePlatform: OnlinePlatform | null;
+  meetingUrl: string | null;
+  meetingPassword: string | null;
+  coverImageUrl: string | null;
+  virtualBackgroundUrl: string | null;
+  themeColor: string | null;
+  version: number;
 }
 
 /** Why the public registration form is (not) available. */
@@ -196,6 +215,23 @@ type EventSummaryRow = Prisma.EventGetPayload<{
   select: typeof eventSummarySelect;
 }>;
 
+const eventDetailSelect = {
+  ...eventSummarySelect,
+  summary: true,
+  description: true,
+  onlinePlatform: true,
+  meetingUrl: true,
+  meetingPassword: true,
+  coverImageUrl: true,
+  virtualBackgroundUrl: true,
+  themeColor: true,
+  version: true,
+} satisfies Prisma.EventSelect;
+
+type EventDetailRow = Prisma.EventGetPayload<{
+  select: typeof eventDetailSelect;
+}>;
+
 const MAX_SLUG_LENGTH = 120;
 const SLUG_SUFFIX_LENGTH = 8;
 const MAX_SLUG_ATTEMPTS = 5;
@@ -237,6 +273,26 @@ function toEventSummary(event: EventSummaryRow): EventSummary {
     createdAt: event.createdAt.toISOString(),
     updatedAt: event.updatedAt.toISOString(),
   };
+}
+
+function toEventDetail(event: EventDetailRow): EventDetail {
+  return {
+    ...toEventSummary(event),
+    summary: event.summary,
+    description: event.description,
+    onlinePlatform: event.onlinePlatform,
+    meetingUrl: event.meetingUrl,
+    meetingPassword: event.meetingPassword,
+    coverImageUrl: event.coverImageUrl,
+    virtualBackgroundUrl: event.virtualBackgroundUrl,
+    themeColor: event.themeColor,
+    version: event.version,
+  };
+}
+
+/** Online credentials only make sense for ONLINE / HYBRID events. */
+function isOnlineEvent(type: EventType): boolean {
+  return type === "ONLINE" || type === "HYBRID";
 }
 
 /**
@@ -400,6 +456,22 @@ async function getSummaryOrThrow(
   return toEventSummary(event);
 }
 
+async function getDetailOrThrow(
+  eventId: string,
+  tenantId: string,
+): Promise<EventDetail> {
+  const event = await prisma.event.findFirst({
+    where: { id: eventId, tenantId, deletedAt: null },
+    select: eventDetailSelect,
+  });
+
+  if (!event) {
+    throw new AppError("EVENT_NOT_FOUND", "Event tidak ditemukan.");
+  }
+
+  return toEventDetail(event);
+}
+
 // ============================================================================
 //  CREATE
 // ============================================================================
@@ -417,6 +489,7 @@ export async function createEvent(
 
   const price = toDecimal(input.price ?? 0, "Harga tiket");
   const currency = (input.currency ?? "IDR").toUpperCase();
+  const online = isOnlineEvent(input.type);
 
   validateEventWindow({
     startAt: input.startAt,
@@ -434,7 +507,7 @@ export async function createEvent(
     createdById: userId,
     title: input.title.trim(),
     summary: input.summary?.trim() || null,
-    description: input.description?.trim() || null,
+    description: sanitizeMarkdown(input.description),
     type: input.type,
     timezone: input.timezone ?? "Asia/Jakarta",
     startAt: input.startAt,
@@ -447,9 +520,9 @@ export async function createEvent(
     isPaid: input.isPaid ?? false,
     price,
     currency,
-    onlinePlatform: input.onlinePlatform ?? null,
-    meetingUrl: input.meetingUrl ?? null,
-    meetingPassword: input.meetingPassword ?? null,
+    onlinePlatform: online ? (input.onlinePlatform ?? null) : null,
+    meetingUrl: online ? input.meetingUrl?.trim() || null : null,
+    meetingPassword: online ? input.meetingPassword?.trim() || null : null,
     venueName: input.venueName ?? null,
     venueAddress: input.venueAddress ?? null,
     venueCity: input.venueCity ?? null,
@@ -460,6 +533,7 @@ export async function createEvent(
     longitude: toOptionalDecimal(input.longitude, "Longitude") ?? null,
     mapsUrl: input.mapsUrl ?? null,
     coverImageUrl: input.coverImageUrl ?? null,
+    virtualBackgroundUrl: input.virtualBackgroundUrl ?? null,
     themeColor: input.themeColor ?? null,
     isPublic: input.isPublic ?? true,
     seoTitle: input.seoTitle ?? null,
@@ -518,12 +592,13 @@ export async function updateEvent(
   eventId: string,
   input: UpdateEventInput,
   userId: string,
-): Promise<EventSummary> {
+): Promise<EventDetail> {
   const existing = await prisma.event.findFirst({
     where: { id: eventId, deletedAt: null },
     select: {
       tenantId: true,
       status: true,
+      type: true,
       startAt: true,
       endAt: true,
       registrationOpensAt: true,
@@ -552,6 +627,8 @@ export async function updateEvent(
       "Event yang sudah selesai/dibatalkan/diarsipkan tidak dapat diubah.",
     );
   }
+
+  const online = isOnlineEvent(input.type ?? existing.type);
 
   const merged = {
     startAt: input.startAt ?? existing.startAt,
@@ -593,7 +670,7 @@ export async function updateEvent(
     description:
       input.description === undefined
         ? undefined
-        : input.description?.trim() || null,
+        : sanitizeMarkdown(input.description),
     type: input.type,
     timezone: input.timezone,
     startAt: input.startAt,
@@ -606,9 +683,17 @@ export async function updateEvent(
     isPaid: input.isPaid,
     price: input.price === undefined ? undefined : merged.price,
     currency: input.currency === undefined ? undefined : merged.currency,
-    onlinePlatform: input.onlinePlatform,
-    meetingUrl: input.meetingUrl,
-    meetingPassword: input.meetingPassword,
+    onlinePlatform: online ? input.onlinePlatform : null,
+    meetingUrl: online
+      ? input.meetingUrl === undefined
+        ? undefined
+        : input.meetingUrl?.trim() || null
+      : null,
+    meetingPassword: online
+      ? input.meetingPassword === undefined
+        ? undefined
+        : input.meetingPassword?.trim() || null
+      : null,
     venueName: input.venueName,
     venueAddress: input.venueAddress,
     venueCity: input.venueCity,
@@ -619,6 +704,7 @@ export async function updateEvent(
     longitude: toOptionalDecimal(input.longitude, "Longitude"),
     mapsUrl: input.mapsUrl,
     coverImageUrl: input.coverImageUrl,
+    virtualBackgroundUrl: input.virtualBackgroundUrl,
     themeColor: input.themeColor,
     isPublic: input.isPublic,
     seoTitle: input.seoTitle,
@@ -657,7 +743,7 @@ export async function updateEvent(
     throw new AppError("EVENT_NOT_FOUND", "Event tidak ditemukan.");
   }
 
-  return getSummaryOrThrow(eventId, existing.tenantId);
+  return getDetailOrThrow(eventId, existing.tenantId);
 }
 
 // ============================================================================
@@ -800,7 +886,7 @@ export async function archiveEvent(
 export async function getEventById(
   eventId: string,
   userId: string,
-): Promise<EventSummary> {
+): Promise<EventDetail> {
   const event = await findEventOrThrow(eventId);
 
   await assertTenantRole(prisma, {
@@ -809,7 +895,7 @@ export async function getEventById(
     roles: TENANT_MEMBER_ROLES,
   });
 
-  return getSummaryOrThrow(eventId, event.tenantId);
+  return getDetailOrThrow(eventId, event.tenantId);
 }
 
 export async function listEvents(
@@ -936,8 +1022,11 @@ function resolvePublicRegistrationState(
  * Loads an event for the public landing page at /<tenantSlug>/<eventSlug>.
  *
  * Rules:
- *  - Unpublished (DRAFT) events, private events, archived/deleted events and
- *    events of suspended tenants are indistinguishable from "not found".
+ *  - Unpublished (DRAFT) events, archived/deleted events and events of
+ *    suspended tenants are indistinguishable from "not found".
+ *  - Private events (`isPublic = false`) are excluded from catalogs but stay
+ *    reachable through their exact landing URL, so organizers can share
+ *    invitation-only links.
  *  - The caller should call `connection()` before invoking this function so the
  *    query runs at request time instead of during prerendering.
  */
@@ -948,7 +1037,6 @@ export async function getPublicEventBySlug(
   const event = await prisma.event.findFirst({
     where: {
       slug: eventSlug,
-      isPublic: true,
       deletedAt: null,
       status: { not: "DRAFT" },
       tenant: {

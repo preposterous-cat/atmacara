@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
-import { CalendarDays, LayoutDashboard, Plus } from "lucide-react";
+import { CalendarDays, LayoutDashboard, Plus, Ticket } from "lucide-react";
 
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -9,6 +9,7 @@ import { TenantBadge } from "./tenant-badge";
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/dashboard/events/new", label: "Buat Event", icon: Plus },
+  { href: "/my-tickets", label: "Tiket Saya", icon: Ticket },
 ] as const;
 
 export default function DashboardLayout({

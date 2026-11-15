@@ -157,7 +157,10 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
         </form>
 
         <p className="mt-4 text-center text-xs text-muted-foreground">
-          Belum punya akses? Hubungi administrator tenant Anda.
+          Belum punya akun?{" "}
+          <Link href="/signup" className="font-medium hover:underline">
+            Daftarkan instansi Anda
+          </Link>
         </p>
       </CardContent>
     </Card>

@@ -8,14 +8,15 @@ import { Loader2, Save } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import { createEventAction } from "@/actions/event";
+import { createEventAction, updateEventAction } from "@/actions/event";
+import { ImageUploadField } from "@/components/events/image-upload-field";
+import { MarkdownEditor } from "@/components/events/markdown-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -36,7 +37,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
 
 const eventTypeOptions = [
   { value: "ONLINE", label: "Online" },
@@ -49,6 +51,48 @@ const pricingOptions = [
   { value: "PAID", label: "Berbayar" },
 ] as const;
 
+const onlinePlatformValues = [
+  "ZOOM",
+  "GOOGLE_MEET",
+  "MICROSOFT_TEAMS",
+  "WEBEX",
+  "YOUTUBE_LIVE",
+  "OTHER",
+] as const;
+
+const onlinePlatformOptions = [
+  { value: "ZOOM", label: "Zoom" },
+  { value: "GOOGLE_MEET", label: "Google Meet" },
+  { value: "MICROSOFT_TEAMS", label: "Microsoft Teams" },
+  { value: "WEBEX", label: "Cisco Webex" },
+  { value: "YOUTUBE_LIVE", label: "YouTube Live" },
+  { value: "OTHER", label: "Lainnya" },
+] as const satisfies readonly {
+  value: (typeof onlinePlatformValues)[number];
+  label: string;
+}[];
+
+type OnlinePlatformValue = (typeof onlinePlatformValues)[number];
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+const optionalHttpUrl = z
+  .string()
+  .trim()
+  .max(2000, "URL terlalu panjang.")
+  .refine(
+    (value) => value === "" || isHttpUrl(value),
+    "URL harus menggunakan http:// atau https://.",
+  )
+  .nullish();
+
 const eventFormSchema = z
   .object({
     title: z
@@ -58,7 +102,6 @@ const eventFormSchema = z
       .max(200, "Judul event maksimal 200 karakter."),
     description: z
       .string()
-      .trim()
       .max(50_000, "Deskripsi terlalu panjang.")
       .optional(),
     type: z.enum(["ONLINE", "OFFLINE", "HYBRID"]),
@@ -67,6 +110,17 @@ const eventFormSchema = z
     quota: z.string().trim().optional(),
     pricing: z.enum(["FREE", "PAID"]),
     price: z.string().trim().optional(),
+
+    isPublic: z.boolean(),
+    coverImageUrl: optionalHttpUrl,
+    virtualBackgroundUrl: optionalHttpUrl,
+
+    onlinePlatform: z
+      .enum(onlinePlatformValues)
+      .or(z.literal(""))
+      .optional(),
+    meetingUrl: optionalHttpUrl,
+    meetingPassword: z.string().trim().max(120).optional(),
   })
   .superRefine((value, ctx) => {
     const start = parseJakartaDateTime(value.startAt);
@@ -125,6 +179,41 @@ const eventFormSchema = z
 
 type EventFormValues = z.infer<typeof eventFormSchema>;
 
+export interface EventFormDefaults {
+  title: string;
+  description: string;
+  type: (typeof eventTypeOptions)[number]["value"];
+  /** Wall-clock value for `<input type="datetime-local">` in the event timezone. */
+  startAt: string;
+  endAt: string;
+  quota: string;
+  pricing: (typeof pricingOptions)[number]["value"];
+  price: string;
+  isPublic: boolean;
+  coverImageUrl: string | null;
+  virtualBackgroundUrl: string | null;
+  onlinePlatform: OnlinePlatformValue | "";
+  meetingUrl: string;
+  meetingPassword: string;
+}
+
+const EMPTY_DEFAULTS: EventFormDefaults = {
+  title: "",
+  description: "",
+  type: "ONLINE",
+  startAt: "",
+  endAt: "",
+  quota: "",
+  pricing: "FREE",
+  price: "",
+  isPublic: true,
+  coverImageUrl: null,
+  virtualBackgroundUrl: null,
+  onlinePlatform: "",
+  meetingUrl: "",
+  meetingPassword: "",
+};
+
 /**
  * `datetime-local` returns a wall-clock string without an offset. Events are
  * stored in the tenant's Asia/Jakarta timezone, so interpret the input as WIB
@@ -145,48 +234,80 @@ function parseIdrPrice(value: string | undefined): number {
   return digits ? Number(digits) : Number.NaN;
 }
 
-export function EventForm({ tenantId }: { tenantId: string }) {
+export function EventForm({
+  mode,
+  tenantId,
+  eventId,
+  expectedVersion,
+  defaultValues,
+}: {
+  mode: "create" | "edit";
+  tenantId: string;
+  eventId?: string;
+  expectedVersion?: number;
+  defaultValues?: Partial<EventFormDefaults>;
+}) {
   const router = useRouter();
   const [serverError, setServerError] = useState<string | null>(null);
+  const isEdit = mode === "edit";
 
-  const form = useForm<EventFormValues>({
+  const form = useForm<
+    z.input<typeof eventFormSchema>,
+    unknown,
+    EventFormValues
+  >({
     resolver: zodResolver(eventFormSchema),
-    defaultValues: {
-      title: "",
-      description: "",
-      type: "ONLINE",
-      startAt: "",
-      endAt: "",
-      quota: "",
-      pricing: "FREE",
-      price: "",
-    },
+    defaultValues: { ...EMPTY_DEFAULTS, ...defaultValues },
   });
 
+  const type = useWatch({ control: form.control, name: "type" });
   const pricing = useWatch({ control: form.control, name: "pricing" });
   const isSubmitting = form.formState.isSubmitting;
+  const showOnlineFields = type === "ONLINE" || type === "HYBRID";
 
   async function onSubmit(values: EventFormValues) {
     setServerError(null);
 
+    const online = values.type === "ONLINE" || values.type === "HYBRID";
+    const fields = {
+      title: values.title,
+      description: values.description?.trim() ? values.description : null,
+      type: values.type,
+      startAt: parseJakartaDateTime(values.startAt),
+      endAt: parseJakartaDateTime(values.endAt),
+      quota: values.quota ? Number(values.quota) : null,
+      isPaid: values.pricing === "PAID",
+      price: values.pricing === "PAID" ? parseIdrPrice(values.price) : 0,
+      currency: "IDR",
+      timezone: "Asia/Jakarta",
+      isPublic: values.isPublic,
+      coverImageUrl: values.coverImageUrl?.trim() || null,
+      virtualBackgroundUrl: values.virtualBackgroundUrl?.trim() || null,
+      onlinePlatform:
+        online && values.onlinePlatform ? values.onlinePlatform : null,
+      meetingUrl: online ? values.meetingUrl?.trim() || null : null,
+      meetingPassword: online ? values.meetingPassword?.trim() || null : null,
+    };
+
     try {
-      const result = await createEventAction({
-        tenantId,
-        title: values.title,
-        description: values.description?.trim() || undefined,
-        type: values.type,
-        startAt: parseJakartaDateTime(values.startAt),
-        endAt: parseJakartaDateTime(values.endAt),
-        quota: values.quota ? Number(values.quota) : null,
-        isPaid: values.pricing === "PAID",
-        price: values.pricing === "PAID" ? parseIdrPrice(values.price) : 0,
-        currency: "IDR",
-        timezone: "Asia/Jakarta",
-      });
+      const result = isEdit
+        ? await updateEventAction({
+            eventId: eventId!,
+            expectedVersion,
+            ...fields,
+          })
+        : await createEventAction({ tenantId, ...fields });
 
       if (!result.success) {
         setServerError(result.error);
         toast.error(result.error);
+        return;
+      }
+
+      if (isEdit) {
+        toast.success("Perubahan event berhasil disimpan.");
+        router.push(`/dashboard/events/${result.data.id}`);
+        router.refresh();
         return;
       }
 
@@ -202,13 +323,14 @@ export function EventForm({ tenantId }: { tenantId: string }) {
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit)} noValidate>
+      <form onSubmit={form.handleSubmit(onSubmit)} noValidate className="space-y-6">
         <Card>
           <CardHeader className="border-b">
             <CardTitle>Informasi event</CardTitle>
             <CardDescription>
-              Event baru disimpan sebagai draft. Publikasikan dari halaman
-              detail setelah data selesai diperiksa.
+              {isEdit
+                ? "Perbarui detail event. Perubahan langsung tersimpan setelah disubmit."
+                : "Event baru disimpan sebagai draft. Publikasikan dari halaman detail setelah data selesai diperiksa."}
             </CardDescription>
           </CardHeader>
 
@@ -244,14 +366,22 @@ export function EventForm({ tenantId }: { tenantId: string }) {
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>Deskripsi</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      rows={5}
-                      placeholder="Jelaskan agenda, narasumber, dan manfaat event."
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormDescription>Opsional, maksimal 50.000 karakter.</FormDescription>
+                  <MarkdownEditor
+                    id={field.name}
+                    name={field.name}
+                    value={field.value ?? ""}
+                    onChange={field.onChange}
+                    onBlur={field.onBlur}
+                    disabled={isSubmitting}
+                    invalid={Boolean(form.formState.errors.description)}
+                    placeholder={
+                      "Jelaskan agenda, narasumber, dan manfaat event.\n\nMendukung Markdown: **tebal**, *miring*, daftar, dan tautan."
+                    }
+                  />
+                  <FormDescription>
+                    Markdown didukung (tanpa HTML mentah). Maksimal 50.000
+                    karakter.
+                  </FormDescription>
                   <FormMessage />
                 </FormItem>
               )}
@@ -398,26 +528,225 @@ export function EventForm({ tenantId }: { tenantId: string }) {
               ) : null}
             </div>
           </CardContent>
-
-          <CardFooter className="justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => router.push("/dashboard")}
-              disabled={isSubmitting}
-            >
-              Batal
-            </Button>
-            <Button type="submit" disabled={isSubmitting}>
-              {isSubmitting ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <Save className="size-4" />
-              )}
-              {isSubmitting ? "Menyimpan..." : "Simpan Event"}
-            </Button>
-          </CardFooter>
         </Card>
+
+        <Card>
+          <CardHeader className="border-b">
+            <CardTitle>Media & branding</CardTitle>
+            <CardDescription>
+              Gambar diunggah ke Supabase Storage dan URL-nya disimpan pada
+              event.
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent className="grid gap-6 pt-4 md:grid-cols-2">
+            <FormField
+              control={form.control}
+              name="coverImageUrl"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Cover image (banner)</FormLabel>
+                  <ImageUploadField
+                    tenantId={tenantId}
+                    eventId={eventId}
+                    kind="cover"
+                    value={field.value ?? null}
+                    onChange={field.onChange}
+                    disabled={isSubmitting}
+                    alt="Cover event"
+                    aspect="video"
+                  />
+                  <FormDescription>
+                    Tampil di halaman pendaftaran publik. Rasio 16:9
+                    direkomendasikan, maksimal 3 MB.
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name="virtualBackgroundUrl"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Virtual background</FormLabel>
+                  <ImageUploadField
+                    tenantId={tenantId}
+                    eventId={eventId}
+                    kind="virtual-background"
+                    value={field.value ?? null}
+                    onChange={field.onChange}
+                    disabled={isSubmitting}
+                    alt="Virtual background event"
+                    aspect="video"
+                  />
+                  <FormDescription>
+                    Opsional. Dapat dibagikan ke peserta sebagai latar virtual
+                    meeting, maksimal 3 MB.
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          </CardContent>
+        </Card>
+
+        {showOnlineFields ? (
+          <Card>
+            <CardHeader className="border-b">
+              <CardTitle>Platform online</CardTitle>
+              <CardDescription>
+                Kredensial meeting tidak pernah ditampilkan di halaman publik.
+              </CardDescription>
+            </CardHeader>
+
+            <CardContent className="grid gap-4 pt-4 sm:grid-cols-2">
+              <FormField
+                control={form.control}
+                name="onlinePlatform"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Platform</FormLabel>
+                    <FormControl>
+                      <Select
+                        items={[...onlinePlatformOptions]}
+                        value={field.value || ""}
+                        onValueChange={(value) => field.onChange(value ?? "")}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue placeholder="Pilih platform" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {onlinePlatformOptions.map((option) => (
+                            <SelectItem key={option.value} value={option.value}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name="meetingUrl"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>URL meeting</FormLabel>
+                    <FormControl>
+                      <Input
+                        type="url"
+                        inputMode="url"
+                        placeholder="https://zoom.us/j/..."
+                        autoComplete="off"
+                        name={field.name}
+                        ref={field.ref}
+                        value={field.value ?? ""}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      Wajib diawali http:// atau https://.
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name="meetingPassword"
+                render={({ field }) => (
+                  <FormItem className="sm:col-span-2">
+                    <FormLabel>Password meeting</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder="Opsional"
+                        autoComplete="off"
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      Hanya terlihat oleh panitia di dashboard. Jangan gunakan
+                      password akun pribadi.
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </CardContent>
+          </Card>
+        ) : null}
+
+        <Card>
+          <CardHeader className="border-b">
+            <CardTitle>Visibilitas</CardTitle>
+            <CardDescription>
+              Atur siapa yang dapat menemukan dan membuka event ini.
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent className="pt-4">
+            <FormField
+              control={form.control}
+              name="isPublic"
+              render={({ field }) => (
+                <FormItem
+                  className={cn(
+                    "flex flex-row items-start justify-between gap-6 rounded-lg border p-4",
+                  )}
+                >
+                  <div className="space-y-1">
+                    <FormLabel>Event publik</FormLabel>
+                    <FormDescription>
+                      Jika dinonaktifkan, event tidak muncul di katalog dan
+                      hanya dapat diakses melalui URL spesifik yang dibagikan
+                      panitia.
+                    </FormDescription>
+                  </div>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={(checked) => field.onChange(checked)}
+                      disabled={isSubmitting}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          </CardContent>
+        </Card>
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() =>
+              router.push(isEdit && eventId ? `/dashboard/events/${eventId}` : "/dashboard")
+            }
+            disabled={isSubmitting}
+          >
+            Batal
+          </Button>
+          <Button type="submit" disabled={isSubmitting}>
+            {isSubmitting ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <Save className="size-4" />
+            )}
+            {isSubmitting
+              ? "Menyimpan..."
+              : isEdit
+                ? "Simpan Perubahan"
+                : "Simpan Event"}
+          </Button>
+        </div>
       </form>
     </Form>
   );

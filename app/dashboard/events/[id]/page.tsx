@@ -1,18 +1,23 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
+import { connection } from "next/server";
 import {
   CalendarClock,
   ChevronLeft,
   CircleAlert,
   ExternalLink,
   MapPin,
+  Pencil,
+  QrCode,
   Users,
 } from "lucide-react";
 
 import { getEventAction } from "@/actions/event";
 import { EventStatusBadge } from "@/components/events/status-badge";
+import { ExportAttendeesButton } from "@/components/events/export-attendees-button";
 import { PublishEventButton } from "@/components/events/publish-event-button";
+import { MarkdownContent } from "@/components/events/markdown-content";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
@@ -37,6 +42,15 @@ const TYPE_LABELS: Record<EventSummary["type"], string> = {
   HYBRID: "Hybrid",
 };
 
+const PLATFORM_LABELS: Record<string, string> = {
+  ZOOM: "Zoom",
+  GOOGLE_MEET: "Google Meet",
+  MICROSOFT_TEAMS: "Microsoft Teams",
+  WEBEX: "Cisco Webex",
+  YOUTUBE_LIVE: "YouTube Live",
+  OTHER: "Lainnya",
+};
+
 export default function EventDetailPage({
   params,
 }: {
@@ -57,6 +71,8 @@ async function EventDetailSection({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  await connection();
+
   const result = await getEventAction({ eventId: id });
 
   if (!result.success) {
@@ -92,6 +108,21 @@ async function EventDetailSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={`/dashboard/events/${event.id}/edit`}
+            className={buttonVariants({ variant: "outline" })}
+          >
+            <Pencil className="size-4" />
+            Edit
+          </Link>
+          <Link
+            href={`/dashboard/events/${event.id}/check-in`}
+            className={buttonVariants({ variant: "secondary" })}
+          >
+            <QrCode className="size-4" />
+            Check-in
+          </Link>
+          <ExportAttendeesButton eventId={event.id} />
           {event.status === "PUBLISHED" ? (
             <Link
               href={publicHref}
@@ -180,10 +211,30 @@ async function EventDetailSection({
               value={event.waitlistEnabled ? "Aktif" : "Nonaktif"}
             />
             <DetailItem
+              label="Visibilitas"
+              value={event.isPublic ? "Publik" : "Privat (via URL)"}
+            />
+            <DetailItem
+              label="Platform online"
+              value={
+                event.onlinePlatform
+                  ? (PLATFORM_LABELS[event.onlinePlatform] ?? event.onlinePlatform)
+                  : event.type === "OFFLINE"
+                    ? "Tidak berlaku"
+                    : "Belum ditentukan"
+              }
+            />
+            <DetailItem
               label="Zona waktu"
               value={event.timezone}
               className="sm:col-span-2"
             />
+            {event.description ? (
+              <div className="border-t pt-4 sm:col-span-2">
+                <p className="mb-2 text-xs text-muted-foreground">Deskripsi</p>
+                <MarkdownContent content={event.description} />
+              </div>
+            ) : null}
           </CardContent>
         </Card>
 

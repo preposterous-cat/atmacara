@@ -5,6 +5,7 @@ import { z } from "zod";
 import { runAction, type ActionResult } from "@/lib/action-result";
 import { requireCurrentUser } from "@/lib/auth/session";
 import type { Prisma } from "@/lib/generated/prisma/client";
+import { sanitizeMarkdown } from "@/lib/markdown";
 import { parseInput } from "@/lib/validation";
 import {
   archiveEvent,
@@ -13,6 +14,7 @@ import {
   listEvents,
   publishEvent,
   updateEvent,
+  type EventDetail,
   type EventSummary,
   type ListEventsResult,
 } from "@/services/event";
@@ -41,7 +43,19 @@ const onlinePlatformSchema = z.enum([
 ]);
 const uuidSchema = z.string().uuid("ID tidak valid.");
 
-const optionalUrl = z.string().trim().max(2000).url("URL tidak valid.").nullish();
+const optionalUrl = z
+  .string()
+  .trim()
+  .max(2000, "URL terlalu panjang.")
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === "http:" || url.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }, "URL harus menggunakan http:// atau https://.")
+  .nullish();
 
 const registrationFormFieldSchema = z.record(z.string(), z.unknown());
 
@@ -57,7 +71,11 @@ const eventFieldsSchema = z.object({
     .max(200, "Judul event maksimal 200 karakter."),
   slug: z.string().trim().max(120).optional(),
   summary: z.string().trim().max(500).nullish(),
-  description: z.string().trim().max(50_000).nullish(),
+  description: z
+    .string()
+    .max(50_000, "Deskripsi maksimal 50.000 karakter.")
+    .nullish()
+    .transform(sanitizeMarkdown),
 
   type: eventTypeSchema,
   timezone: z.string().trim().min(1).max(63).optional(),
@@ -94,6 +112,7 @@ const eventFieldsSchema = z.object({
   mapsUrl: optionalUrl,
 
   coverImageUrl: optionalUrl,
+  virtualBackgroundUrl: optionalUrl,
   themeColor: z
     .string()
     .trim()
@@ -205,7 +224,7 @@ export async function createEventAction(
 
 export async function updateEventAction(
   input: UpdateEventActionInput,
-): Promise<ActionResult<EventSummary>> {
+): Promise<ActionResult<EventDetail>> {
   return runAction(async () => {
     const parsed = parseInput(updateEventSchema, input);
     const user = await requireCurrentUser();
@@ -246,7 +265,7 @@ export async function archiveEventAction(
 
 export async function getEventAction(
   input: { eventId: string },
-): Promise<ActionResult<EventSummary>> {
+): Promise<ActionResult<EventDetail>> {
   return runAction(async () => {
     const { eventId } = parseInput(eventIdSchema, input);
     const user = await requireCurrentUser();
