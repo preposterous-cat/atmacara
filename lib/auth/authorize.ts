@@ -1,0 +1,94 @@
+import "server-only";
+
+import type {
+  Prisma,
+  PrismaClient,
+} from "@/lib/generated/prisma/client";
+import type { TenantRole } from "@/lib/generated/prisma/enums";
+import { AppError } from "@/lib/errors";
+
+/** Roles allowed to create / edit / publish / archive events. */
+export const EVENT_MANAGER_ROLES = [
+  "OWNER",
+  "ADMIN",
+  "ORGANIZER",
+] as const satisfies readonly TenantRole[];
+
+/** Any active tenant member may read the tenant's event list. */
+export const TENANT_MEMBER_ROLES = [
+  "OWNER",
+  "ADMIN",
+  "ORGANIZER",
+  "STAFF",
+  "FINANCE",
+] as const satisfies readonly TenantRole[];
+
+/** Tenant states in which writes must be refused (billing/lifecycle). */
+const INACTIVE_TENANT_STATUSES = ["SUSPENDED", "CANCELLED", "ARCHIVED"] as const;
+
+type DbClient = PrismaClient | Prisma.TransactionClient;
+
+/**
+ * Central tenant authorization check.
+ *
+ * `tenantId` coming from a client payload is never trusted by itself: the caller
+ * must belong to that tenant with an ACTIVE membership and an allowed role.
+ * Pass the interactive-transaction client when calling inside `$transaction`.
+ *
+ * Note: platform SUPER_ADMIN does NOT bypass this check. Platform staff must be
+ * granted a tenant Membership explicitly, so every tenant write has a named,
+ * auditable actor.
+ */
+export async function assertTenantRole(
+  db: DbClient,
+  params: {
+    tenantId: string;
+    userId: string;
+    roles: readonly TenantRole[];
+  },
+): Promise<TenantRole> {
+  const { tenantId, userId, roles } = params;
+
+  const membership = await db.membership.findUnique({
+    where: { tenantId_userId: { tenantId, userId } },
+    select: {
+      role: true,
+      status: true,
+      user: { select: { isActive: true, deletedAt: true } },
+      tenant: { select: { status: true, deletedAt: true } },
+    },
+  });
+
+  if (
+    !membership ||
+    membership.status !== "ACTIVE" ||
+    !membership.user.isActive ||
+    membership.user.deletedAt
+  ) {
+    throw new AppError(
+      "FORBIDDEN",
+      "Anda tidak memiliki akses ke tenant ini.",
+    );
+  }
+
+  if (
+    membership.tenant.deletedAt ||
+    INACTIVE_TENANT_STATUSES.includes(
+      membership.tenant.status as (typeof INACTIVE_TENANT_STATUSES)[number],
+    )
+  ) {
+    throw new AppError(
+      "TENANT_INACTIVE",
+      "Tenant ini sedang tidak aktif. Hubungi administrator platform.",
+    );
+  }
+
+  if (!roles.includes(membership.role)) {
+    throw new AppError(
+      "FORBIDDEN",
+      "Role Anda tidak memiliki izin untuk tindakan ini.",
+    );
+  }
+
+  return membership.role;
+}

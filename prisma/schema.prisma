@@ -1,0 +1,1518 @@
+// ============================================================================
+//  WEBINAR & EVENT MANAGEMENT SAAS — ENTERPRISE EDITION
+//  Prisma ORM v7 schema (PostgreSQL / Supabase)
+// ============================================================================
+//
+//  DESIGN PRINCIPLES
+//  ---------------------------------------------------------------------------
+//  1. MULTI-TENANCY (shared database, shared schema)
+//     Every tenant-owned row carries `tenantId`. All operational queries MUST
+//     filter by tenantId. Composite indexes always start with `tenantId` so the
+//     planner can prune to a single tenant before touching the rest of the key.
+//     `TenantDomain` supports white-label custom domains, while `Tenant.slug`
+//     is used for the SaaS subdomain (acme.app.example.com).
+//
+//  2. GLOBAL IDENTITY, TENANT-SCOPED ROLE
+//     `User` is a global identity (1:1 with Supabase `auth.users.id` through
+//     `authUserId`). Roles are granted through `Membership`, so one person can
+//     be Organizer in tenant A and Attendee in tenant B. `User.globalRole`
+//     only distinguishes platform staff (SUPER_ADMIN / SUPPORT) from everyone
+//     else. A user with no Membership is a public attendee.
+//
+//  3. QUOTA / RACE CONDITION SAFETY
+//     `Event.registeredCount` is the single source of truth for consumed quota.
+//     Registration MUST be performed inside one transaction using a conditional
+//     update (optimistic lock), never read-then-write:
+//
+//       UPDATE "events"
+//          SET "registeredCount" = "registeredCount" + 1
+//        WHERE "id" = $1
+//          AND ("quota" IS NULL OR "registeredCount" < "quota");
+//       -- affected rows = 0  =>  QUOTA_FULL, roll back
+//
+//     Prisma equivalent: tx.event.updateMany({ where: { id, OR: [...] },
+//     data: { registeredCount: { increment: 1 } } }) and assert `count === 1`.
+//     `quota` NULL means unlimited. Cancelled/expired registrations release
+//     quota exactly once using `quotaReleasedAt` as an idempotency guard.
+//     `Event.version` is available for optimistic locking on event edits.
+//     Add a defence-in-depth CHECK constraint via raw migration:
+//       ALTER TABLE events ADD CONSTRAINT events_registered_count_non_negative
+//         CHECK ("registeredCount" >= 0);
+//
+//  4. QR CHECK-IN AT SCALE (D-DAY)
+//     `Registration.qrToken` is a high-entropy opaque token (>= 32 bytes,
+//     base64url/hex) and is UNIQUE, so lookup is a single B-tree point read.
+//     Never encode sequential IDs or PII in the QR payload — only the token,
+//     verified server-side together with tenantId + eventId.
+//     `Registration.checkedInAt` is denormalized for instant "who is inside"
+//     dashboards; the immutable audit trail lives in `Attendance`.
+//     Hot-path indexes:
+//       registrations(eventId, checkedInAt)       -> attendance dashboards
+//       registrations(eventId, attendeeEmail) UQ  -> duplicate prevention
+//       attendances(eventId, checkedInAt)         -> live feed / reports
+//       attendances(tenantId, eventId, status)    -> tenant reports
+//     For >5M attendance rows, convert `attendances` to a declaratively
+//     partitioned table (PARTITION BY RANGE (checkedInAt)) via raw migration;
+//     Prisma reads/writes it unchanged.
+//
+//  5. HEAVY ASYNC JOBS
+//     Email blasts, bulk certificate rendering, exports and reminder fan-out
+//     are represented by `BackgroundJob` + `EmailCampaign`/`EmailRecipient`.
+//     Nothing heavy runs inside a request. `idempotencyKey` and provider
+//     message ids make QStash retries safe.
+//
+//  6. MONEY
+//     All monetary values use Decimal(12,2) and an explicit ISO-4217 currency.
+//     Never use Float for money.
+//
+//  7. SOFT DELETE
+//     Tenant, User and Event use `deletedAt` because financial/audit records
+//     must survive. Operational rows (registrations, attendance) are cancelled
+//     with a status instead of being deleted.
+//
+//  8. NAMING
+//     Tables and enums are mapped to snake_case. Columns intentionally stay
+//     camelCase (Prisma-native) and are quoted by Prisma. If you prefer full
+//     snake_case columns, add `@map("...")` per field in a later pass.
+//
+//  9. CONSTRAINTS PRISMA CANNOT EXPRESS
+//     PostgreSQL partial unique indexes and CHECK constraints are kept in
+//     `prisma/sql/post_migrate_constraints.sql` and MUST be appended to the
+//     generated migration (or shipped as a follow-up SQL migration) so they
+//     become part of migration history:
+//       * one ACTIVE ticket per (eventId, attendeeEmail)
+//       * one ad-hoc check-in per registration (sessionId IS NULL)
+//       * CHECK registeredCount >= 0
+//     Do not run them only by hand: Prisma Migrate would flag the DB as drifted.
+//
+//  SUPABASE NOTES
+//  ---------------------------------------------------------------------------
+//  * Prisma connects with the service role and therefore bypasses RLS. Enforce
+//    tenant scoping in the data-access layer (always derive tenantId from the
+//    session, never from user input) and additionally add RLS policies in raw
+//    SQL for defence in depth.
+//  * Runtime should use the Supavisor transaction pooler (port 6543) through
+//    `@prisma/adapter-pg`; migrations use the direct connection (port 5432).
+//    Both are configured in `prisma.config.ts` (DATABASE_URL / DIRECT_URL).
+//  * Auth credentials live in `auth.users`; this schema never stores passwords.
+// ============================================================================
+
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+  runtime  = "nodejs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+//  PLATFORM / BILLING (SUPER ADMIN)
+// ============================================================================
+
+enum GlobalRole {
+  SUPER_ADMIN
+  SUPPORT
+  USER
+
+  @@map("global_role")
+}
+
+enum OrganizationType {
+  GOVERNMENT
+  UNIVERSITY
+  SCHOOL
+  CORPORATE
+  EVENT_ORGANIZER
+  COMMUNITY
+  NON_PROFIT
+  OTHER
+
+  @@map("organization_type")
+}
+
+enum DeploymentMode {
+  SAAS
+  WHITE_LABEL
+
+  @@map("deployment_mode")
+}
+
+enum TenantStatus {
+  TRIAL
+  ACTIVE
+  PAST_DUE
+  SUSPENDED
+  CANCELLED
+  ARCHIVED
+
+  @@map("tenant_status")
+}
+
+enum BillingCycle {
+  MONTHLY
+  QUARTERLY
+  SEMI_ANNUAL
+  YEARLY
+  ONE_TIME
+
+  @@map("billing_cycle")
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  PAUSED
+  CANCELLED
+  EXPIRED
+
+  @@map("subscription_status")
+}
+
+enum InvoiceStatus {
+  DRAFT
+  OPEN
+  PAID
+  OVERDUE
+  VOID
+  REFUNDED
+
+  @@map("invoice_status")
+}
+
+enum DomainVerificationStatus {
+  PENDING
+  VERIFIED
+  FAILED
+
+  @@map("domain_verification_status")
+}
+
+enum SslStatus {
+  PENDING
+  ISSUED
+  FAILED
+  EXPIRED
+
+  @@map("ssl_status")
+}
+
+/// Tenant = satu institusi / EO / kampus. Root of the multi-tenant tree.
+model Tenant {
+  id               String           @id @default(uuid()) @db.Uuid
+  /// Subdomain SaaS: <slug>.app.example.com. White-label uses TenantDomain.
+  slug             String           @unique @db.VarChar(63)
+  name             String           @db.VarChar(160)
+  legalName        String?          @db.VarChar(200)
+  organizationType OrganizationType @default(OTHER)
+  deploymentMode   DeploymentMode   @default(SAAS)
+  status           TenantStatus     @default(TRIAL)
+  description      String?          @db.Text
+
+  // White-label branding (also used for tenant-scoped emails/pages).
+  logoUrl        String?
+  faviconUrl     String?
+  primaryColor   String? @db.VarChar(9)
+  secondaryColor String? @db.VarChar(9)
+  emailFromName  String? @db.VarChar(120)
+  emailFromEmail String? @db.VarChar(160)
+  supportEmail   String? @db.VarChar(160)
+  supportPhone   String? @db.VarChar(32)
+  billingEmail   String? @db.VarChar(160)
+
+  // Localization / legal address
+  address  String? @db.Text
+  city     String? @db.VarChar(100)
+  province String? @db.VarChar(100)
+  country  String  @default("ID") @db.VarChar(2)
+  timezone String  @default("Asia/Jakarta") @db.VarChar(63)
+  locale   String  @default("id-ID") @db.VarChar(10)
+
+  /// Free-form feature overrides / onboarding state / notification defaults.
+  settings    Json?
+  trialEndsAt DateTime?
+  suspendedAt DateTime?
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  subscriptions        Subscription[]
+  invoices             TenantInvoice[]
+  domains              TenantDomain[]
+  memberships          Membership[]
+  invitations          TenantInvitation[]
+  events               Event[]
+  eventStaff           EventStaff[]
+  registrations        Registration[]
+  payments             Payment[]
+  attendanceSessions   AttendanceSession[]
+  attendances          Attendance[]
+  certificateTemplates CertificateTemplate[]
+  certificates         Certificate[]
+  surveys              Survey[]
+  surveyQuestions      SurveyQuestion[]
+  surveyResponses      SurveyResponse[]
+  surveyAnswers        SurveyAnswer[]
+  campaigns            EmailCampaign[]
+  emailRecipients      EmailRecipient[]
+  jobs                 BackgroundJob[]
+  auditLogs            AuditLog[]
+  files                FileAsset[]
+  promoCodes           PromoCode[]
+
+  @@index([status, createdAt])
+  @@index([deploymentMode, status])
+  @@map("tenants")
+}
+
+/// Katalog paket SaaS. Monthly/yearly prices are separate columns to avoid
+/// duplicating a plan per billing cycle.
+model Plan {
+  id                   String   @id @default(uuid()) @db.Uuid
+  code                 String   @unique @db.VarChar(40)
+  name                 String   @db.VarChar(80)
+  description          String?  @db.Text
+  priceMonthly         Decimal? @db.Decimal(12, 2)
+  priceYearly          Decimal? @db.Decimal(12, 2)
+  currency             String   @default("IDR") @db.VarChar(3)
+  trialDays            Int      @default(14)
+  maxEvents            Int?
+  maxAttendeesPerEvent Int?
+  maxOrganizers        Int?
+  maxStorageMb         Int?
+  /// Feature flags consumed by the UI: { "customDomain": true, ... }
+  features             Json?
+  isPublic             Boolean  @default(true)
+  isActive             Boolean  @default(true)
+  sortOrder            Int      @default(0)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  subscriptions Subscription[]
+
+  @@index([isActive, sortOrder])
+  @@map("plans")
+}
+
+model Subscription {
+  id                 String             @id @default(uuid()) @db.Uuid
+  tenantId           String             @db.Uuid
+  planId             String             @db.Uuid
+  status             SubscriptionStatus @default(TRIALING)
+  billingCycle       BillingCycle
+  seats              Int                @default(1)
+  /// Price snapshot at subscription time (plan price may change later).
+  unitPrice          Decimal            @db.Decimal(12, 2)
+  currency           String             @default("IDR") @db.VarChar(3)
+  startedAt          DateTime           @default(now())
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  trialEndsAt        DateTime?
+  cancelAtPeriodEnd  Boolean            @default(false)
+  cancelledAt        DateTime?
+  endedAt            DateTime?
+  /// Provider-side subscription id (Midtrans/Xendit/manual billing).
+  externalId         String?            @unique @db.VarChar(120)
+  metadata           Json?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  plan     Plan            @relation(fields: [planId], references: [id], onDelete: Restrict)
+  invoices TenantInvoice[]
+
+  @@index([tenantId, status])
+  @@index([status, currentPeriodEnd])
+  @@index([planId])
+  @@map("subscriptions")
+}
+
+/// Platform -> tenant invoices (SaaS revenue reporting for Super Admin).
+model TenantInvoice {
+  id             String        @id @default(uuid()) @db.Uuid
+  tenantId       String        @db.Uuid
+  subscriptionId String?       @db.Uuid
+  number         String        @unique @db.VarChar(60)
+  status         InvoiceStatus @default(OPEN)
+  currency       String        @default("IDR") @db.VarChar(3)
+  subtotal       Decimal       @db.Decimal(12, 2)
+  tax            Decimal       @default(0) @db.Decimal(12, 2)
+  total          Decimal       @db.Decimal(12, 2)
+  periodStart    DateTime
+  periodEnd      DateTime
+  issuedAt       DateTime      @default(now())
+  dueAt          DateTime
+  paidAt         DateTime?
+  externalId     String?       @db.VarChar(120)
+  pdfUrl         String?       @db.Text
+  metadata       Json?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status, dueAt])
+  @@index([status, dueAt])
+  @@map("tenant_invoices")
+}
+
+/// Custom hostnames for white-label deployments.
+model TenantDomain {
+  id                 String                   @id @default(uuid()) @db.Uuid
+  tenantId           String                   @db.Uuid
+  hostname           String                   @unique @db.VarChar(253)
+  isPrimary          Boolean                  @default(false)
+  verificationStatus DomainVerificationStatus @default(PENDING)
+  verificationToken  String?                  @db.VarChar(64)
+  sslStatus          SslStatus                @default(PENDING)
+  verifiedAt         DateTime?
+  lastCheckedAt      DateTime?
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, isPrimary])
+  @@map("tenant_domains")
+}
+
+// ============================================================================
+//  IDENTITY & RBAC
+// ============================================================================
+
+enum TenantRole {
+  OWNER
+  ADMIN
+  ORGANIZER
+  STAFF
+  FINANCE
+
+  @@map("tenant_role")
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+  REMOVED
+
+  @@map("membership_status")
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+
+  @@map("invitation_status")
+}
+
+/// Global identity. `authUserId` mirrors Supabase auth.users.id.
+/// Users without a Membership are public attendees.
+model User {
+  id              String     @id @default(uuid()) @db.Uuid
+  authUserId      String?    @unique @db.Uuid
+  email           String     @unique @db.VarChar(254)
+  emailVerifiedAt DateTime?
+  name            String     @db.VarChar(160)
+  phone           String?    @db.VarChar(32)
+  avatarUrl       String?
+  globalRole      GlobalRole @default(USER)
+  locale          String     @default("id-ID") @db.VarChar(10)
+  timezone        String     @default("Asia/Jakarta") @db.VarChar(63)
+  isActive        Boolean    @default(true)
+  lastLoginAt     DateTime?
+  metadata        Json?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  deletedAt       DateTime?
+
+  memberships               Membership[]
+  invitationsSent           TenantInvitation[]  @relation("InvitationInvitedBy")
+  eventsCreated             Event[]             @relation("EventCreatedBy")
+  eventStaffAssignments     EventStaff[]
+  registrations             Registration[]
+  attendanceScans           Attendance[]        @relation("AttendanceScannedBy")
+  attendanceSessionsCreated AttendanceSession[] @relation("AttendanceSessionCreatedBy")
+  surveysCreated            Survey[]            @relation("SurveyCreatedBy")
+  surveyResponses           SurveyResponse[]
+  campaignsCreated          EmailCampaign[]     @relation("CampaignCreatedBy")
+  emailRecipients           EmailRecipient[]
+  filesUploaded             FileAsset[]         @relation("FileUploadedBy")
+  auditLogs                 AuditLog[]
+
+  @@index([globalRole, isActive])
+  @@index([createdAt])
+  @@map("users")
+}
+
+/// Many-to-many User <-> Tenant with a tenant-scoped role.
+model Membership {
+  id          String           @id @default(uuid()) @db.Uuid
+  tenantId    String           @db.Uuid
+  userId      String           @db.Uuid
+  role        TenantRole       @default(ORGANIZER)
+  status      MembershipStatus @default(ACTIVE)
+  /// Fine-grained overrides: { "events.create": true, "reports.export": false }
+  permissions Json?
+  joinedAt    DateTime?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+  @@index([userId, status])
+  @@index([tenantId, role, status])
+  @@map("memberships")
+}
+
+model TenantInvitation {
+  id          String           @id @default(uuid()) @db.Uuid
+  tenantId    String           @db.Uuid
+  email       String           @db.VarChar(254)
+  role        TenantRole       @default(ORGANIZER)
+  /// Single-use random token included in the invite email.
+  token       String           @unique @db.VarChar(64)
+  status      InvitationStatus @default(PENDING)
+  invitedById String?          @db.Uuid
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime         @default(now())
+
+  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invitedBy User?  @relation("InvitationInvitedBy", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, email, status])
+  @@index([status, expiresAt])
+  @@map("tenant_invitations")
+}
+
+// ============================================================================
+//  EVENTS
+// ============================================================================
+
+enum EventType {
+  ONLINE
+  OFFLINE
+  HYBRID
+
+  @@map("event_type")
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  REGISTRATION_CLOSED
+  ONGOING
+  COMPLETED
+  CANCELLED
+  ARCHIVED
+
+  @@map("event_status")
+}
+
+enum OnlinePlatform {
+  ZOOM
+  GOOGLE_MEET
+  MICROSOFT_TEAMS
+  WEBEX
+  YOUTUBE_LIVE
+  OTHER
+
+  @@map("online_platform")
+}
+
+enum EventStaffRole {
+  CO_ORGANIZER
+  MODERATOR
+  CHECKIN_OPERATOR
+  SPEAKER
+  FINANCE
+  VIEWER
+
+  @@map("event_staff_role")
+}
+
+model Event {
+  id          String      @id @default(uuid()) @db.Uuid
+  tenantId    String      @db.Uuid
+  createdById String?     @db.Uuid
+  /// Slug unik per tenant; landing page = /<tenantSlug>/<eventSlug>
+  slug        String      @db.VarChar(120)
+  title       String      @db.VarChar(200)
+  summary     String?     @db.VarChar(500)
+  description String?     @db.Text
+  type        EventType
+  status      EventStatus @default(DRAFT)
+  timezone    String      @default("Asia/Jakarta") @db.VarChar(63)
+
+  /// Dynamic registration form definition (rendered + validated per event):
+  /// [{ "key": "nip", "label": "NIP", "type": "SHORT_TEXT",
+  ///    "required": true, "options": [] }, ...]
+  /// Answers are persisted in Registration.customFields.
+  registrationForm Json?
+  /// If true, new registrations start as PENDING and need organizer approval.
+  requiresApproval Boolean @default(false)
+
+  startAt              DateTime
+  endAt                DateTime
+  registrationOpensAt  DateTime?
+  registrationClosesAt DateTime?
+
+  // ---- Quota & optimistic locking -----------------------------------------
+  /// NULL = unlimited. Never decrement below zero.
+  quota           Int?
+  /// Consumed quota (confirmed + reserved). Increment/decrement atomically.
+  registeredCount Int     @default(0)
+  waitlistEnabled Boolean @default(false)
+  waitlistCount   Int     @default(0)
+  /// General optimistic-lock counter for concurrent event edits.
+  version         Int     @default(0)
+
+  // ---- Pricing -------------------------------------------------------------
+  isPaid   Boolean @default(false)
+  price    Decimal @default(0) @db.Decimal(12, 2)
+  currency String  @default("IDR") @db.VarChar(3)
+
+  // ---- Online / hybrid -----------------------------------------------------
+  onlinePlatform  OnlinePlatform?
+  meetingUrl      String?         @db.Text
+  meetingPassword String?         @db.VarChar(120)
+  /// Access is only exposed to CONFIRMED registrations from H-15 minutes.
+  meetingNote     String?         @db.Text
+
+  // ---- Offline / hybrid venue ---------------------------------------------
+  venueName       String?  @db.VarChar(200)
+  venueAddress    String?  @db.Text
+  venueCity       String?  @db.VarChar(100)
+  venueProvince   String?  @db.VarChar(100)
+  venuePostalCode String?  @db.VarChar(10)
+  venueCountry    String   @default("ID") @db.VarChar(2)
+  latitude        Decimal? @db.Decimal(10, 7)
+  longitude       Decimal? @db.Decimal(10, 7)
+  mapsUrl         String?  @db.Text
+
+  // ---- Media & branding ----------------------------------------------------
+  coverImageUrl        String?
+  virtualBackgroundUrl String?
+  themeColor           String? @db.VarChar(9)
+
+  // ---- Public landing page (ISR) ------------------------------------------
+  isPublic       Boolean @default(true)
+  seoTitle       String? @db.VarChar(70)
+  seoDescription String? @db.VarChar(160)
+  seoImageUrl    String?
+  viewCount      Int     @default(0)
+
+  // ---- D-Day operations ----------------------------------------------------
+  checkInEnabled     Boolean   @default(true)
+  checkInOpensAt     DateTime?
+  checkInClosesAt    DateTime?
+  certificateEnabled Boolean   @default(false)
+
+  publishedAt  DateTime?
+  completedAt  DateTime?
+  cancelledAt  DateTime?
+  cancelReason String?   @db.Text
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  tenant               Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy            User?                 @relation("EventCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  staff                EventStaff[]
+  registrations        Registration[]
+  payments             Payment[]
+  attendanceSessions   AttendanceSession[]
+  attendances          Attendance[]
+  surveys              Survey[]
+  certificateTemplates CertificateTemplate[]
+  certificates         Certificate[]
+  campaigns            EmailCampaign[]
+  promoCodes           PromoCode[]
+  files                FileAsset[]
+
+  @@unique([tenantId, slug])
+  @@index([tenantId, status, startAt])
+  /// Public catalog / ISR revalidation query.
+  @@index([status, isPublic, startAt])
+  @@index([tenantId, startAt])
+  @@index([type, startAt])
+  @@map("events")
+}
+
+/// Per-event committee members (many-to-many User <-> Event).
+model EventStaff {
+  id          String         @id @default(uuid()) @db.Uuid
+  tenantId    String         @db.Uuid
+  eventId     String         @db.Uuid
+  userId      String         @db.Uuid
+  role        EventStaffRole @default(CHECKIN_OPERATOR)
+  permissions Json?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event  Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, userId])
+  @@index([userId, role])
+  @@index([tenantId])
+  @@map("event_staff")
+}
+
+// ============================================================================
+//  REGISTRATION & PAYMENT
+// ============================================================================
+
+enum RegistrationStatus {
+  /// Event.requiresApproval = true: organizer must approve before payment/check-in.
+  PENDING_APPROVAL
+  PENDING_PAYMENT
+  WAITLISTED
+  CONFIRMED
+  CANCELLED
+  EXPIRED
+  REFUNDED
+  REJECTED
+
+  @@map("registration_status")
+}
+
+enum PaymentStatus {
+  NOT_REQUIRED
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+  REFUNDED
+  PARTIALLY_REFUNDED
+  CHALLENGE
+
+  @@map("payment_status")
+}
+
+enum PaymentProvider {
+  MIDTRANS
+  XENDIT
+  MANUAL
+  FREE
+
+  @@map("payment_provider")
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+
+  @@map("discount_type")
+}
+
+model Registration {
+  id       String  @id @default(uuid()) @db.Uuid
+  tenantId String  @db.Uuid
+  eventId  String  @db.Uuid
+  /// NULL for guest checkout (no account required).
+  userId   String? @db.Uuid
+
+  // Snapshot of attendee data at registration time (event forms can change).
+  attendeeName         String  @db.VarChar(160)
+  attendeeEmail        String  @db.VarChar(254)
+  attendeePhone        String? @db.VarChar(32)
+  attendeeOrganization String? @db.VarChar(200)
+  attendeeJobTitle     String? @db.VarChar(120)
+  attendeeCity         String? @db.VarChar(100)
+  attendeeProvince     String? @db.VarChar(100)
+  attendeeCountry      String  @default("ID") @db.VarChar(2)
+
+  /// Human-readable ticket number, e.g. WEB-7F3K9A.
+  registrationCode String @unique @db.VarChar(24)
+  /// Opaque high-entropy secret encoded in the QR. NEVER put PII here.
+  qrToken          String @unique @db.VarChar(64)
+
+  status         RegistrationStatus @default(CONFIRMED)
+  paymentStatus  PaymentStatus      @default(NOT_REQUIRED)
+  quantity       Int                @default(1)
+  amount         Decimal            @default(0) @db.Decimal(12, 2)
+  currency       String             @default("IDR") @db.VarChar(3)
+  discountAmount Decimal            @default(0) @db.Decimal(12, 2)
+
+  /// Dynamic form answers: { "questionKey": "value", ... }
+  customFields Json?
+
+  // Denormalized D-Day state (source of truth for "is attended" gating).
+  checkedInAt           DateTime?
+  checkInMethod         AttendanceMethod?
+  surveyCompletedAt     DateTime?
+  certificateEligibleAt DateTime?
+  certificateIssuedAt   DateTime?
+
+  /// Payment hold expiry for PENDING_PAYMENT; released by a background job.
+  holdExpiresAt   DateTime?
+  /// Idempotency guard so quota is released at most once.
+  quotaReleasedAt DateTime?
+
+  ipAddress String? @db.VarChar(45)
+  userAgent String? @db.Text
+  source    String? @db.VarChar(60)
+  utm       Json?
+
+  cancelledAt  DateTime?
+  cancelReason String?   @db.Text
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event           Event            @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user            User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  promoRedemption PromoRedemption?
+  payments        Payment[]
+  attendances     Attendance[]
+  surveyResponses SurveyResponse[]
+  certificate     Certificate?
+  emailRecipients EmailRecipient[]
+
+  /// "One active ticket per email per event" is enforced by a PostgreSQL
+  /// PARTIAL UNIQUE INDEX, not a static constraint (see
+  /// prisma/sql/post_migrate_constraints.sql):
+  ///   CREATE UNIQUE INDEX IF NOT EXISTS registrations_active_ticket_uq
+  ///     ON registrations ("eventId", "attendeeEmail")
+  ///     WHERE status IN ('PENDING_APPROVAL','PENDING_PAYMENT','WAITLISTED','CONFIRMED');
+  ///
+  /// This allows a user whose previous registration EXPIRED/CANCELLED/REFUNDED
+  /// to register again with the same email, while making concurrent duplicate
+  /// sign-ups impossible. Emails MUST be normalized (trim + lowercase) before
+  /// insert because Postgres text comparison is case-sensitive.
+  @@index([eventId, attendeeEmail])
+  @@index([tenantId, eventId, status])
+  @@index([eventId, status])
+  /// Live attendance dashboard ("who checked in, newest first").
+  @@index([eventId, checkedInAt])
+  @@index([userId, createdAt])
+  /// Background cleanup of unpaid holds.
+  @@index([status, holdExpiresAt])
+  @@index([tenantId, paymentStatus, createdAt])
+  @@map("registrations")
+}
+
+/// Supports multiple retry attempts per registration; the latest PAID row wins.
+model Payment {
+  id             String          @id @default(uuid()) @db.Uuid
+  tenantId       String          @db.Uuid
+  /// Denormalized from Registration.eventId for single-table revenue reports.
+  /// MUST be written from the registration inside the same transaction; a
+  /// mismatch would corrupt per-event financial aggregates.
+  eventId        String          @db.Uuid
+  registrationId String          @db.Uuid
+  provider       PaymentProvider
+  status         PaymentStatus   @default(PENDING)
+  /// Idempotency key sent to Midtrans/Xendit (unique per attempt).
+  orderId        String          @unique @db.VarChar(80)
+  externalId     String?         @db.VarChar(120)
+  paymentMethod  String?         @db.VarChar(40)
+  amount         Decimal         @db.Decimal(12, 2)
+  fee            Decimal         @default(0) @db.Decimal(12, 2)
+  netAmount      Decimal         @default(0) @db.Decimal(12, 2)
+  currency       String          @default("IDR") @db.VarChar(3)
+
+  snapToken   String? @db.VarChar(255)
+  redirectUrl String? @db.Text
+  vaNumber    String? @db.VarChar(40)
+
+  paidAt         DateTime?
+  expiresAt      DateTime?
+  failureCode    String?   @db.VarChar(40)
+  failureMessage String?   @db.Text
+  /// Raw provider payload for dispute handling. Consider TTL/archival.
+  rawPayload     Json?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event        Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+
+  /// Per-event revenue dashboard (SUM amount WHERE status = PAID).
+  @@index([eventId, status, paidAt])
+  /// Tenant-wide revenue report (no join to registrations required).
+  @@index([tenantId, eventId, status, paidAt])
+  @@index([registrationId, status])
+  @@index([tenantId, status, createdAt])
+  @@index([externalId])
+  @@index([status, expiresAt])
+  @@map("payments")
+}
+
+enum WebhookProvider {
+  MIDTRANS
+  XENDIT
+  QSTASH
+  SUPABASE
+  OTHER
+
+  @@map("webhook_provider")
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSING
+  PROCESSED
+  FAILED
+  IGNORED
+
+  @@map("webhook_status")
+}
+
+/// Append-only webhook ledger. Providers reuse the SAME order_id/invoice id
+/// across status transitions (PENDING -> PAID -> SETTLEMENT), so
+/// (provider, externalEventId) is intentionally NOT unique — every delivery
+/// must be recorded. Idempotency is enforced where the state transition
+/// happens: a conditional update on Payment (only PENDING/CHALLENGE -> PAID)
+/// plus Payment.orderId's unique key, never by dropping webhook rows.
+/// Retain rows for disputes/audit; archive or partition by receivedAt later.
+model WebhookEvent {
+  id              String          @id @default(uuid()) @db.Uuid
+  provider        WebhookProvider
+  /// Midtrans order_id / Xendit external_id / invoice id. NOT an event id.
+  externalEventId String          @db.VarChar(160)
+  eventType       String?         @db.VarChar(80)
+  status          WebhookStatus   @default(RECEIVED)
+  payload         Json
+  receivedAt      DateTime        @default(now())
+  processedAt     DateTime?
+  error           String?         @db.Text
+  retryCount      Int             @default(0)
+
+  /// Fast lookup of all deliveries for one order (non-unique by design).
+  @@index([provider, externalEventId, receivedAt])
+  @@index([status, receivedAt])
+  @@map("webhook_events")
+}
+
+model PromoCode {
+  id             String       @id @default(uuid()) @db.Uuid
+  tenantId       String       @db.Uuid
+  eventId        String       @db.Uuid
+  code           String       @db.VarChar(40)
+  description    String?      @db.VarChar(200)
+  type           DiscountType
+  value          Decimal      @db.Decimal(12, 2)
+  maxUses        Int?
+  usedCount      Int          @default(0)
+  maxUsesPerUser Int?
+  startsAt       DateTime?
+  endsAt         DateTime?
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event       Event             @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  redemptions PromoRedemption[]
+
+  @@unique([eventId, code])
+  @@index([tenantId, isActive, startsAt])
+  @@map("promo_codes")
+}
+
+model PromoRedemption {
+  id             String   @id @default(uuid()) @db.Uuid
+  promoCodeId    String   @db.Uuid
+  registrationId String   @unique @db.Uuid
+  discountAmount Decimal  @db.Decimal(12, 2)
+  createdAt      DateTime @default(now())
+
+  promoCode    PromoCode    @relation(fields: [promoCodeId], references: [id], onDelete: Cascade)
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+
+  @@index([promoCodeId, createdAt])
+  @@map("promo_redemptions")
+}
+
+// ============================================================================
+//  D-DAY: ATTENDANCE
+// ============================================================================
+
+enum AttendanceMethod {
+  QR_SCAN
+  SELF_CHECK_IN
+  MANUAL
+  IMPORT
+
+  @@map("attendance_method")
+}
+
+enum AttendanceStatus {
+  PRESENT
+  LATE
+
+  @@map("attendance_status")
+}
+
+enum AttendanceSessionMode {
+  ONLINE_SELF
+  OFFLINE_QR
+  HYBRID
+
+  @@map("attendance_session_mode")
+}
+
+enum AttendanceSessionStatus {
+  SCHEDULED
+  OPEN
+  CLOSED
+  CANCELLED
+
+  @@map("attendance_session_status")
+}
+
+/// Organizer-controlled attendance window. Opening a session is what enables
+/// the attendee "Hadir" button (online) or scanner (offline).
+model AttendanceSession {
+  id          String                  @id @default(uuid()) @db.Uuid
+  tenantId    String                  @db.Uuid
+  eventId     String                  @db.Uuid
+  name        String                  @db.VarChar(120)
+  mode        AttendanceSessionMode   @default(OFFLINE_QR)
+  status      AttendanceSessionStatus @default(SCHEDULED)
+  opensAt     DateTime
+  closesAt    DateTime?
+  createdById String?                 @db.Uuid
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event       Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  createdBy   User?        @relation("AttendanceSessionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  attendances Attendance[]
+
+  @@index([eventId, status])
+  @@index([tenantId, opensAt])
+  @@map("attendance_sessions")
+}
+
+/// Immutable check-in ledger. One row per registration per session; QR and
+/// self-click both land here, distinguished by `method`.
+model Attendance {
+  id             String           @id @default(uuid()) @db.Uuid
+  tenantId       String           @db.Uuid
+  eventId        String           @db.Uuid
+  registrationId String           @db.Uuid
+  /// NULL for ad-hoc QR check-in without a session.
+  sessionId      String?          @db.Uuid
+  method         AttendanceMethod
+  status         AttendanceStatus @default(PRESENT)
+  checkedInAt    DateTime         @default(now())
+
+  /// Operator who performed a QR scan (audit trail / per-device stats).
+  scannedById     String?  @db.Uuid
+  scannerDeviceId String?  @db.VarChar(120)
+  /// Client-generated UUID (outbox pattern). Makes offline scanner retries
+  /// idempotent when the device reconnects and re-submits the same scan.
+  clientEventId   String?  @unique @db.VarChar(64)
+  ipAddress       String?  @db.VarChar(45)
+  userAgent       String?  @db.Text
+  latitude        Decimal? @db.Decimal(10, 7)
+  longitude       Decimal? @db.Decimal(10, 7)
+  notes           String?  @db.Text
+  createdAt       DateTime @default(now())
+
+  tenant       Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event        Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  registration Registration       @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  session      AttendanceSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  scannedBy    User?              @relation("AttendanceScannedBy", fields: [scannedById], references: [id], onDelete: SetNull)
+
+  /// Prevents duplicate check-in per session. NOTE: PostgreSQL treats NULLs as
+  /// distinct, so this does NOT protect ad-hoc scans where sessionId IS NULL.
+  /// That case is covered by a partial unique index created in
+  /// prisma/sql/post_migrate_constraints.sql:
+  ///   CREATE UNIQUE INDEX IF NOT EXISTS attendances_ad_hoc_uq
+  ///     ON attendances ("registrationId") WHERE "sessionId" IS NULL;
+  @@unique([registrationId, sessionId])
+  @@index([eventId, checkedInAt])
+  @@index([tenantId, eventId, status])
+  @@index([sessionId, status])
+  @@index([scannedById, checkedInAt])
+  @@map("attendances")
+}
+
+// ============================================================================
+//  CERTIFICATES
+// ============================================================================
+
+enum CertificateOrientation {
+  LANDSCAPE
+  PORTRAIT
+
+  @@map("certificate_orientation")
+}
+
+enum CertificateStatus {
+  PENDING
+  ISSUED
+  REVOKED
+  EXPIRED
+
+  @@map("certificate_status")
+}
+
+/// Coordinate map for overlaying text on the PNG/JPG background, e.g.
+/// {
+///   "canvas": { "width": 3508, "height": 2480 },
+///   "fields": {
+///     "recipientName": { "x": 1754, "y": 1180, "fontSize": 72,
+///                        "fontFamily": "Inter", "color": "#111827",
+///                        "align": "center", "maxWidth": 2200 },
+///     "organization":  { ... },
+///     "registrationCode": { ... },
+///     "qrCode": { "x": 3050, "y": 2100, "size": 260 }
+///   }
+/// }
+model CertificateTemplate {
+  id               String                 @id @default(uuid()) @db.Uuid
+  tenantId         String                 @db.Uuid
+  eventId          String                 @db.Uuid
+  name             String                 @db.VarChar(120)
+  backgroundUrl    String                 @db.Text
+  backgroundWidth  Int
+  backgroundHeight Int
+  orientation      CertificateOrientation @default(LANDSCAPE)
+  fields           Json
+  fonts            Json?
+  version          Int                    @default(1)
+  isActive         Boolean                @default(true)
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event        Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  certificates Certificate[]
+
+  @@index([eventId, isActive])
+  @@index([tenantId])
+  @@map("certificate_templates")
+}
+
+/// Gated certificate: only created when registration.checkedInAt IS NOT NULL
+/// AND the required survey has been submitted (enforced in the service layer
+/// inside a transaction). `verificationCode` powers the public verify page.
+model Certificate {
+  id                String            @id @default(uuid()) @db.Uuid
+  tenantId          String            @db.Uuid
+  eventId           String            @db.Uuid
+  registrationId    String            @unique @db.Uuid
+  templateId        String            @db.Uuid
+  certificateNumber String            @unique @db.VarChar(60)
+  verificationCode  String            @unique @db.VarChar(32)
+  status            CertificateStatus @default(PENDING)
+  recipientName     String            @db.VarChar(160)
+  fileUrl           String?           @db.Text
+  issuedAt          DateTime?
+  downloadedAt      DateTime?
+  revokedAt         DateTime?
+  revokedReason     String?           @db.Text
+  expiresAt         DateTime?
+  metadata          Json?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  tenant       Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event        Event               @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  registration Registration        @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  template     CertificateTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+
+  @@index([eventId, status])
+  @@index([tenantId, issuedAt])
+  @@map("certificates")
+}
+
+// ============================================================================
+//  SURVEYS / QUESTIONNAIRES
+// ============================================================================
+
+enum SurveyStage {
+  PRE_EVENT
+  POST_EVENT
+  FEEDBACK
+
+  @@map("survey_stage")
+}
+
+enum SurveyStatus {
+  DRAFT
+  ACTIVE
+  CLOSED
+  ARCHIVED
+
+  @@map("survey_status")
+}
+
+enum QuestionType {
+  SHORT_TEXT
+  LONG_TEXT
+  SINGLE_CHOICE
+  MULTI_CHOICE
+  RATING
+  SCALE
+  YES_NO
+  DATE
+  NUMBER
+
+  @@map("question_type")
+}
+
+model Survey {
+  id                       String       @id @default(uuid()) @db.Uuid
+  tenantId                 String       @db.Uuid
+  eventId                  String       @db.Uuid
+  title                    String       @db.VarChar(200)
+  description              String?      @db.Text
+  stage                    SurveyStage  @default(POST_EVENT)
+  status                   SurveyStatus @default(DRAFT)
+  /// When true, certificate download is blocked until this survey is submitted.
+  isRequiredForCertificate Boolean      @default(true)
+  isAnonymous              Boolean      @default(false)
+  allowMultipleSubmissions Boolean      @default(false)
+  opensAt                  DateTime?
+  closesAt                 DateTime?
+  createdById              String?      @db.Uuid
+  createdAt                DateTime     @default(now())
+  updatedAt                DateTime     @updatedAt
+
+  tenant    Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event     Event            @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  createdBy User?            @relation("SurveyCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  questions SurveyQuestion[]
+  responses SurveyResponse[]
+
+  @@index([eventId, stage, status])
+  @@index([tenantId, status])
+  @@map("surveys")
+}
+
+model SurveyQuestion {
+  id                   String       @id @default(uuid()) @db.Uuid
+  tenantId             String       @db.Uuid
+  surveyId             String       @db.Uuid
+  /// Stable machine key used in CSV/report headers (e.g. "kepuasan_layanan").
+  key                  String?      @db.VarChar(60)
+  order                Int
+  type                 QuestionType
+  label                String       @db.VarChar(300)
+  description          String?      @db.Text
+  isRequired           Boolean      @default(false)
+  minValue             Int?
+  maxValue             Int?
+  minLabel             String?      @db.VarChar(80)
+  maxLabel             String?      @db.VarChar(80)
+  /// Choices for SINGLE_CHOICE / MULTI_CHOICE:
+  /// [{ "value": "sangat_baik", "label": "Sangat Baik" }, ...]
+  options              Json?
+  /// Extra config, e.g. { "ratingMax": 5, "ratingIcon": "star" }
+  settings             Json?
+  /// Simple branching: show this question only if parent answer matches.
+  dependsOnQuestionId  String?      @db.Uuid
+  dependsOnOptionValue String?      @db.VarChar(120)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  tenant     Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  survey     Survey           @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  dependsOn  SurveyQuestion?  @relation("QuestionBranching", fields: [dependsOnQuestionId], references: [id], onDelete: SetNull)
+  dependents SurveyQuestion[] @relation("QuestionBranching")
+  answers    SurveyAnswer[]
+
+  @@unique([surveyId, order])
+  @@unique([surveyId, key])
+  @@index([tenantId])
+  @@index([dependsOnQuestionId])
+  @@map("survey_questions")
+}
+
+model SurveyResponse {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @db.Uuid
+  surveyId        String   @db.Uuid
+  /// NULL for anonymous surveys.
+  registrationId  String?  @db.Uuid
+  userId          String?  @db.Uuid
+  submittedAt     DateTime @default(now())
+  ipAddress       String?  @db.VarChar(45)
+  userAgent       String?  @db.Text
+  durationSeconds Int?
+  createdAt       DateTime @default(now())
+
+  tenant       Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  survey       Survey         @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  registration Registration?  @relation(fields: [registrationId], references: [id], onDelete: SetNull)
+  user         User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  answers      SurveyAnswer[]
+
+  /// One response per registration per survey (NULL registration is anonymous).
+  @@unique([surveyId, registrationId])
+  @@index([surveyId, submittedAt])
+  @@index([registrationId])
+  @@index([tenantId, surveyId])
+  @@map("survey_responses")
+}
+
+/// EAV answers: typed columns keep reporting/filtering fast while `valueJson`
+/// covers advanced question types.
+model SurveyAnswer {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @db.Uuid
+  responseId     String    @db.Uuid
+  questionId     String    @db.Uuid
+  valueText      String?   @db.Text
+  valueNumber    Decimal?  @db.Decimal(12, 2)
+  valueBoolean   Boolean?
+  valueDate      DateTime?
+  valueJson      Json?
+  /// For MULTI_CHOICE / ranking questions.
+  selectedValues String[]  @default([])
+  createdAt      DateTime  @default(now())
+
+  tenant   Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  response SurveyResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
+  question SurveyQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([responseId, questionId])
+  @@index([questionId, valueNumber])
+  @@index([tenantId])
+  @@map("survey_answers")
+}
+
+// ============================================================================
+//  BROADCAST, JOBS & AUDIT
+// ============================================================================
+
+enum CampaignType {
+  REMINDER_H1
+  REMINDER_1_HOUR
+  REGISTRATION_CONFIRMATION
+  E_TICKET
+  CERTIFICATE_READY
+  CUSTOM
+
+  @@map("campaign_type")
+}
+
+enum CampaignStatus {
+  DRAFT
+  QUEUED
+  RUNNING
+  COMPLETED
+  PARTIALLY_FAILED
+  FAILED
+  CANCELLED
+
+  @@map("campaign_status")
+}
+
+enum RecipientStatus {
+  PENDING
+  QUEUED
+  SENT
+  DELIVERED
+  FAILED
+  BOUNCED
+  SKIPPED
+
+  @@map("recipient_status")
+}
+
+/// A bulk email blast. The request only creates rows + enqueues one BackgroundJob;
+/// a worker drains `EmailRecipient` in batches (never in a 15s serverless call).
+model EmailCampaign {
+  id              String         @id @default(uuid()) @db.Uuid
+  tenantId        String         @db.Uuid
+  eventId         String?        @db.Uuid
+  type            CampaignType
+  status          CampaignStatus @default(DRAFT)
+  name            String         @db.VarChar(120)
+  subject         String         @db.VarChar(200)
+  bodyHtml        String         @db.Text
+  bodyText        String?        @db.Text
+  /// Audience filter snapshot: { "statuses": ["CONFIRMED"], "checkedIn": false }
+  audience        Json?
+  fromName        String?        @db.VarChar(120)
+  fromEmail       String?        @db.VarChar(160)
+  replyTo         String?        @db.VarChar(160)
+  scheduledAt     DateTime?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  totalRecipients Int            @default(0)
+  sentCount       Int            @default(0)
+  failedCount     Int            @default(0)
+  skippedCount    Int            @default(0)
+  createdById     String?        @db.Uuid
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  tenant     Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event      Event?           @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  createdBy  User?            @relation("CampaignCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  recipients EmailRecipient[]
+
+  @@index([tenantId, status, scheduledAt])
+  @@index([eventId, type, createdAt])
+  @@map("email_campaigns")
+}
+
+model EmailRecipient {
+  id                String          @id @default(uuid()) @db.Uuid
+  tenantId          String          @db.Uuid
+  campaignId        String          @db.Uuid
+  registrationId    String?         @db.Uuid
+  userId            String?         @db.Uuid
+  email             String          @db.VarChar(254)
+  name              String?         @db.VarChar(160)
+  status            RecipientStatus @default(PENDING)
+  attempts          Int             @default(0)
+  providerMessageId String?         @db.VarChar(160)
+  error             String?         @db.Text
+  sentAt            DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaign     EmailCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  registration Registration? @relation(fields: [registrationId], references: [id], onDelete: SetNull)
+  user         User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@unique([campaignId, email])
+  @@index([campaignId, status])
+  @@index([email])
+  @@map("email_recipients")
+}
+
+enum JobType {
+  EMAIL_CAMPAIGN
+  REMINDER_SCHEDULER
+  CERTIFICATE_BULK_GENERATE
+  CERTIFICATE_GENERATE
+  PAYMENT_RECONCILE
+  EXPIRED_REGISTRATION_CLEANUP
+  REPORT_EXPORT
+  WEBHOOK_RETRY
+  OTHER
+
+  @@map("job_type")
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  DEAD_LETTER
+
+  @@map("job_status")
+}
+
+/// Durable job ledger mirrored from QStash. `idempotencyKey` makes producer and
+/// consumer retries safe; `qstashMessageId` links back to the provider.
+model BackgroundJob {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String?   @db.Uuid
+  type            JobType
+  status          JobStatus @default(QUEUED)
+  queueName       String?   @db.VarChar(60)
+  payload         Json
+  result          Json?
+  priority        Int       @default(0)
+  attempts        Int       @default(0)
+  maxAttempts     Int       @default(3)
+  idempotencyKey  String    @unique @db.VarChar(128)
+  qstashMessageId String?   @unique @db.VarChar(160)
+  scheduledAt     DateTime  @default(now())
+  startedAt       DateTime?
+  completedAt     DateTime?
+  lastError       String?   @db.Text
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@index([status, scheduledAt, priority])
+  @@index([tenantId, type, status])
+  @@map("background_jobs")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String?  @db.Uuid
+  actorId    String?  @db.Uuid
+  actorEmail String?  @db.VarChar(254)
+  action     String   @db.VarChar(80)
+  entityType String   @db.VarChar(60)
+  entityId   String?  @db.VarChar(64)
+  beforeData Json?
+  afterData  Json?
+  metadata   Json?
+  ipAddress  String?  @db.VarChar(45)
+  userAgent  String?  @db.Text
+  createdAt  DateTime @default(now())
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  actor  User?   @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+
+enum FileKind {
+  EVENT_BANNER
+  VIRTUAL_BACKGROUND
+  CERTIFICATE_TEMPLATE
+  CERTIFICATE_PDF
+  QR_CODE
+  TENANT_LOGO
+  REPORT_EXPORT
+  ATTACHMENT
+  OTHER
+
+  @@map("file_kind")
+}
+
+/// Metadata for objects stored in Supabase Storage (CDN). The binary itself
+/// never touches Postgres; `url` points at the public/CDN object.
+model FileAsset {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  eventId      String?  @db.Uuid
+  uploadedById String?  @db.Uuid
+  kind         FileKind
+  bucket       String   @db.VarChar(63)
+  path         String   @db.VarChar(512)
+  url          String   @db.Text
+  mimeType     String?  @db.VarChar(120)
+  /// BigInt: serialize with .toString() in JSON responses.
+  sizeBytes    BigInt?
+  width        Int?
+  height       Int?
+  checksum     String?  @db.VarChar(64)
+  metadata     Json?
+  createdAt    DateTime @default(now())
+
+  tenant     Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event      Event? @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  uploadedBy User?  @relation("FileUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@unique([bucket, path])
+  @@index([tenantId, kind, createdAt])
+  @@index([eventId])
+  @@map("file_assets")
+}
