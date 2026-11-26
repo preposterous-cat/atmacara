@@ -77,7 +77,7 @@ export function SelfCheckInPanel({
   }
 
   return (
-    <Card className="border-primary/30">
+    <Card className="border-deep-forest/25">
       <CardHeader className="border-b">
         <CardTitle className="flex items-center gap-2">
           <UserCheck className="size-4" />
@@ -93,7 +93,7 @@ export function SelfCheckInPanel({
       <CardContent className="space-y-4 pt-4">
         {isCheckedIn ? (
           <Alert>
-            <CheckCircle2 className="size-4 text-emerald-600" />
+            <CheckCircle2 className="size-4 text-deep-forest" />
             <AlertTitle>Kehadiran tercatat</AlertTitle>
             <AlertDescription>
               {checkedInAt

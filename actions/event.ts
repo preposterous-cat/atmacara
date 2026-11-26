@@ -6,9 +6,16 @@ import { runAction, type ActionResult } from "@/lib/action-result";
 import { requireCurrentUser } from "@/lib/auth/session";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { sanitizeMarkdown } from "@/lib/markdown";
+import {
+  agendaSchema,
+  eventPartnerSchema,
+  eventPersonSchema,
+  organizerContactSchema,
+} from "@/lib/event-content-schema";
 import { parseInput } from "@/lib/validation";
 import {
   archiveEvent,
+  closeRegistration,
   createEvent,
   getEventById,
   listEvents,
@@ -96,6 +103,13 @@ const eventFieldsSchema = z.object({
     .trim()
     .regex(/^[A-Za-z]{3}$/, "Mata uang harus kode ISO 4217.")
     .optional(),
+  paymentMethod: z.enum(["GATEWAY", "BANK_TRANSFER", "QRIS", "BANK_AND_QRIS"]).optional(),
+  bankName: z.string().trim().max(100).nullish(),
+  bankAccountNumber: z.string().trim().max(40).nullish(),
+  bankAccountName: z.string().trim().max(160).nullish(),
+  paymentInstructions: z.string().trim().max(2000).nullish(),
+  qrisImageUrl: optionalUrl,
+  paymentConnectionId: uuidSchema.nullish(),
 
   onlinePlatform: onlinePlatformSchema.nullish(),
   meetingUrl: optionalUrl,
@@ -127,6 +141,10 @@ const eventFieldsSchema = z.object({
   seoDescription: z.string().trim().max(160).nullish(),
 
   registrationForm: z.array(registrationFormFieldSchema).max(100).nullish(),
+  eventPeople: z.array(eventPersonSchema).max(50).nullish(),
+  agenda: agendaSchema.nullish(),
+  organizerContact: organizerContactSchema.nullish(),
+  eventPartners: z.array(eventPartnerSchema).max(50).nullish(),
 });
 
 function validateWindowShape(value: {
@@ -260,6 +278,17 @@ export async function archiveEventAction(
     const user = await requireCurrentUser();
 
     return archiveEvent(eventId, user.id);
+  });
+}
+
+export async function closeRegistrationAction(
+  input: { eventId: string },
+): Promise<ActionResult<EventSummary>> {
+  return runAction(async () => {
+    const { eventId } = parseInput(eventIdSchema, input);
+    const user = await requireCurrentUser();
+
+    return closeRegistration(eventId, user.id);
   });
 }
 

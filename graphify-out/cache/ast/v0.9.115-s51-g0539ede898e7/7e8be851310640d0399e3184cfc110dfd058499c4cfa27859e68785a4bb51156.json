@@ -1,0 +1,1 @@
+{"nodes": [{"id": "$graphify-root$_prisma_sql_enable_rls_sql", "label": "enable_rls.sql", "file_type": "code", "source_file": "prisma/sql/enable_rls.sql", "source_location": null}], "edges": []}

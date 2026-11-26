@@ -25,7 +25,7 @@ export async function TenantBadge() {
 
   if (!tenant) {
     return (
-      <span className="text-xs text-muted-foreground">Belum ada tenant</span>
+      <span className="text-xs text-muted-foreground">Belum ada ruang kerja</span>
     );
   }
 

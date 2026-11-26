@@ -2,12 +2,13 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { connection } from "next/server";
-import { ChevronLeft, CircleAlert } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 
 import { EventForm } from "@/components/events/event-form";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { buttonVariants } from "@/components/ui/button";
-import { getDashboardTenant } from "@/lib/auth/tenant";
+import { requireDashboardViewer } from "@/lib/auth/access";
+import { canManageEvents } from "@/lib/auth/authorize";
+import { prisma } from "@/lib/prisma";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = {
@@ -19,14 +20,14 @@ export default function NewEventPage() {
     <div className="mx-auto max-w-3xl space-y-6">
       <div className="space-y-3">
         <Link
-          href="/dashboard"
+          href="/dashboard/events"
           className={cn(
             buttonVariants({ variant: "ghost", size: "sm" }),
             "-ml-2 text-muted-foreground",
           )}
         >
           <ChevronLeft className="size-4" />
-          Kembali ke dashboard
+          Kembali ke semua event
         </Link>
         <div>
           <h1 className="font-heading text-2xl font-semibold tracking-tight">
@@ -48,22 +49,14 @@ export default function NewEventPage() {
 async function NewEventSection() {
   await connection();
 
-  const tenant = await getDashboardTenant();
+  const { tenant } = await requireDashboardViewer();
 
-  if (!tenant) {
-    return (
-      <Alert>
-        <CircleAlert className="size-4" />
-        <AlertTitle>Belum ada tenant aktif</AlertTitle>
-        <AlertDescription>
-          Anda memerlukan keanggotaan tenant dengan role Organizer, Admin, atau
-          Owner untuk membuat event.
-        </AlertDescription>
-      </Alert>
-    );
+  if (!canManageEvents(tenant.role)) {
+    return <p className="rounded-lg border border-line bg-paper-white p-6 text-sm text-lichen-gray">Role Anda tidak memiliki izin untuk membuat event.</p>;
   }
 
-  return <EventForm mode="create" tenantId={tenant.id} />;
+  const paymentConnections = await prisma.paymentConnection.findMany({ where: { tenantId: tenant.id, provider: "MIDTRANS", status: "CONNECTED" }, select: { id: true, label: true } });
+  return <EventForm mode="create" tenantId={tenant.id} paymentConnections={paymentConnections} />;
 }
 
 function FormSkeleton() {

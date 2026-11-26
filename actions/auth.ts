@@ -129,7 +129,7 @@ export async function signUpWithEmail(
     password: parsed.data.password,
     options: {
       data: { name: parsed.data.name },
-      emailRedirectTo: `${origin}/auth/callback?next=/dashboard`,
+      emailRedirectTo: `${origin}/auth/callback?next=/auth/continue`,
     },
   });
 
@@ -179,14 +179,18 @@ export async function signOut(): Promise<void> {
  * Requires Google to be enabled in Supabase Auth and
  * `<origin>/auth/callback` to be listed in the project's Redirect URLs.
  */
-export async function signInWithGoogle(): Promise<AuthResult> {
+export async function signInWithGoogle(nextPath = "/auth/continue"): Promise<AuthResult> {
   const origin = await getSiteOrigin();
   const supabase = await createClient();
+  const safeNextPath =
+    nextPath.startsWith("/") && !nextPath.startsWith("//")
+      ? nextPath
+      : "/auth/continue";
 
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: "google",
     options: {
-      redirectTo: `${origin}/auth/callback?next=/dashboard`,
+      redirectTo: `${origin}/auth/callback?next=${encodeURIComponent(safeNextPath)}`,
       queryParams: {
         prompt: "select_account",
       },

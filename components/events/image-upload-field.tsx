@@ -6,16 +6,15 @@ import { ImagePlus, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { uploadEventAssetAction } from "@/actions/storage";
-import { Button } from "@/components/ui/button";
 import {
   EVENT_ASSET_ALLOWED_MIME_TYPES,
-  EVENT_ASSET_MAX_BYTES,
   formatMegabytes,
+  maxBytesForAssetKind,
   type EventAssetKind,
 } from "@/lib/event-assets";
 import { cn } from "@/lib/utils";
+import type { EventAssetUpload } from "@/services/storage";
 
-const MAX_BYTES_LABEL = formatMegabytes(EVENT_ASSET_MAX_BYTES);
 const ALLOWED_MIME_LABEL = "PNG atau JPG";
 
 function isAllowedMimeType(value: string): boolean {
@@ -33,6 +32,7 @@ export function ImageUploadField({
   kind,
   value,
   onChange,
+  onUploaded,
   disabled,
   name,
   alt,
@@ -43,6 +43,8 @@ export function ImageUploadField({
   kind: EventAssetKind;
   value: string | null;
   onChange: (url: string | null) => void;
+  /** Optional metadata callback (e.g. native image size). */
+  onUploaded?: (asset: EventAssetUpload) => void;
   disabled?: boolean;
   name?: string;
   alt: string;
@@ -51,6 +53,8 @@ export function ImageUploadField({
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const busy = disabled || uploading;
+  const maxBytes = maxBytesForAssetKind(kind);
+  const maxBytesLabel = formatMegabytes(maxBytes);
 
   async function handleFile(file: File) {
     if (file.type && !isAllowedMimeType(file.type)) {
@@ -58,8 +62,8 @@ export function ImageUploadField({
       return;
     }
 
-    if (file.size > EVENT_ASSET_MAX_BYTES) {
-      toast.error(`Ukuran gambar maksimal ${MAX_BYTES_LABEL}.`);
+    if (file.size > maxBytes) {
+      toast.error(`Ukuran gambar maksimal ${maxBytesLabel}.`);
       return;
     }
 
@@ -79,6 +83,7 @@ export function ImageUploadField({
       }
 
       onChange(result.data.url);
+      onUploaded?.(result.data);
       toast.success("Gambar berhasil diunggah.");
     } catch {
       toast.error(
@@ -141,18 +146,17 @@ export function ImageUploadField({
             {uploading ? "Mengunggah gambar..." : "Pilih gambar"}
           </span>
           <span className="text-xs text-muted-foreground">
-            {ALLOWED_MIME_LABEL}, maksimal {MAX_BYTES_LABEL}
+            {ALLOWED_MIME_LABEL}, maksimal {maxBytesLabel}
           </span>
         </button>
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button
+        <button
           type="button"
-          variant="outline"
-          size="sm"
           disabled={busy}
           onClick={() => inputRef.current?.click()}
+          className="inline-flex h-9 items-center justify-center gap-2 rounded-[29px] border border-forest-ink bg-transparent px-3 text-sm font-medium text-forest-ink transition-colors hover:bg-meadow disabled:pointer-events-none disabled:opacity-50"
         >
           {uploading ? (
             <Loader2 className="size-4 animate-spin" />
@@ -160,19 +164,18 @@ export function ImageUploadField({
             <ImagePlus className="size-4" />
           )}
           {value ? "Ganti gambar" : "Unggah gambar"}
-        </Button>
+        </button>
 
         {value ? (
-          <Button
+          <button
             type="button"
-            variant="ghost"
-            size="sm"
             disabled={busy}
             onClick={() => onChange(null)}
+            className="inline-flex h-9 items-center justify-center gap-2 rounded-[29px] px-3 text-sm font-medium text-forest-ink transition-colors hover:bg-meadow disabled:pointer-events-none disabled:opacity-50"
           >
             <Trash2 className="size-4" />
             Hapus
-          </Button>
+          </button>
         ) : null}
       </div>
 

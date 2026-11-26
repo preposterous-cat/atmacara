@@ -7,6 +7,10 @@ import type {
 } from "@/lib/generated/prisma/enums";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
+import {
+  loadPostEventViews,
+  type PostEventView,
+} from "@/services/post-event";
 
 /**
  * ============================================================================
@@ -48,6 +52,11 @@ export interface MyTicket {
   checkedInAt: string | null;
   createdAt: string;
   event: MyTicketEvent;
+  /**
+   * Survey/certificate state for events that already started. `null` for
+   * upcoming events so future questionnaires never bloat the ticket payload.
+   */
+  postEvent: PostEventView | null;
 }
 
 export interface MyRegistrationTotals {
@@ -128,11 +137,24 @@ export async function getMyRegistrations(
   const backgrounds = await loadVirtualBackgrounds(rows);
 
   const now = Date.now();
+
+  const postEvents = await loadPostEventViews(
+    rows
+      .filter((row) => row.event.startAt.getTime() <= now)
+      .map((row) => ({
+        id: row.id,
+        eventId: row.event.id,
+        status: row.status,
+        checkedInAt: row.checkedInAt,
+      })),
+    new Date(now),
+  );
+
   const upcoming: MyTicket[] = [];
   const past: MyTicket[] = [];
 
   for (const row of rows) {
-    const ticket = toTicket(row, backgrounds);
+    const ticket = toTicket(row, backgrounds, postEvents);
     const hasEnded = new Date(row.event.endAt).getTime() < now;
 
     if (hasEnded) {
@@ -197,6 +219,7 @@ async function loadVirtualBackgrounds(
 function toTicket(
   row: TicketRow,
   backgrounds: ReadonlyMap<string, string>,
+  postEvents: ReadonlyMap<string, PostEventView>,
 ): MyTicket {
   return {
     id: row.id,
@@ -205,6 +228,7 @@ function toTicket(
     status: row.status,
     checkedInAt: row.checkedInAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
+    postEvent: postEvents.get(row.id) ?? null,
     event: {
       id: row.event.id,
       title: row.event.title,

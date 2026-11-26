@@ -3,21 +3,26 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { CalendarDays, Loader2, LogIn } from "lucide-react";
+import { ArrowRight, Loader2, Mail } from "lucide-react";
 import { toast } from "sonner";
 
-import { signInWithEmail, signInWithGoogle } from "@/actions/auth";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  signInWithEmail,
+  signInWithGoogle,
+} from "@/actions/auth";
+import {
+  AUTH_FIELD_CLASS,
+  AuthDivider,
+  AuthError,
+  AuthLogo,
+  GoogleGlyph,
+  SocialButton,
+} from "@/components/auth/auth-ui";
+import { PasswordInput } from "@/components/auth/password-input";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 
 export function LoginForm({ nextPath }: { nextPath: string }) {
   const router = useRouter();
@@ -59,7 +64,7 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
     setIsGoogleLoading(true);
 
     try {
-      const result = await signInWithGoogle();
+      const result = await signInWithGoogle(nextPath);
 
       if (!result.ok) {
         setError(result.error);
@@ -78,101 +83,110 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
   const isBusy = isSubmitting || isGoogleLoading;
 
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <div className="mb-2 flex items-center gap-2">
-          <CalendarDays className="size-5 text-primary" />
-          <span className="font-heading text-base font-semibold">Eventra</span>
-        </div>
-        <CardTitle>Masuk ke dashboard</CardTitle>
-        <CardDescription>
-          Gunakan akun organizer yang terdaftar pada tenant Anda.
-        </CardDescription>
-      </CardHeader>
+    <div>
+      <AuthLogo />
 
-      <CardContent className="pt-4">
-        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-          {error ? (
-            <Alert variant="destructive" aria-live="polite">
-              <AlertTitle>Gagal masuk</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
+      <h1 className="mt-8 font-heading text-[34px] leading-[1.05] font-medium tracking-[-0.03em] text-forest-ink">
+        Masuk ke ruang kerja
+      </h1>
+      <p className="mt-3 text-[15px] leading-relaxed text-lichen-gray">
+        Kelola event, peserta, dan tiket dalam satu ruang kerja.
+      </p>
 
-          <div className="grid gap-2">
-            <Label htmlFor="login-email">Email</Label>
-            <Input
-              id="login-email"
-              type="email"
-              autoComplete="email"
-              placeholder="nama@instansi.com"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              disabled={isBusy}
-              required
-            />
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="login-password">Password</Label>
-            <Input
-              id="login-password"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              disabled={isBusy}
-              required
-            />
-          </div>
-
-          <Button type="submit" className="w-full" disabled={isBusy}>
-            {isSubmitting ? (
-              <Loader2 className="size-4 animate-spin" />
+      <div className="mt-8">
+        <SocialButton
+          label="Google"
+          glyph={
+            isGoogleLoading ? (
+              <Loader2 className="size-[18px] animate-spin" />
             ) : (
-              <LogIn className="size-4" />
-            )}
-            {isSubmitting ? "Memproses..." : "Masuk"}
-          </Button>
+              <GoogleGlyph className="size-[18px]" />
+            )
+          }
+          isLoading={isGoogleLoading}
+          disabled={isBusy}
+          onClick={handleGoogle}
+        />
 
-          <div className="relative py-1 text-center">
-            <span className="relative z-10 bg-card px-2 text-xs text-muted-foreground">
-              atau
-            </span>
-            <span className="absolute inset-x-0 top-1/2 h-px bg-border" />
+        <AuthDivider>atau masuk dengan email</AuthDivider>
+
+        <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+          {error ? <AuthError title="Gagal masuk">{error}</AuthError> : null}
+
+          <div className="space-y-2">
+            <Label
+              htmlFor="login-email"
+              className="text-sm font-medium text-slate-800"
+            >
+              Email
+            </Label>
+            <div className="relative">
+              <Mail className="pointer-events-none absolute top-1/2 left-3.5 size-[18px] -translate-y-1/2 text-mist" />
+              <Input
+                id="login-email"
+                type="email"
+                autoComplete="email"
+                placeholder="nama@instansi.com"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                disabled={isBusy}
+                required
+                className={AUTH_FIELD_CLASS}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label
+              htmlFor="login-password"
+              className="text-sm font-medium text-slate-800"
+            >
+              Password
+            </Label>
+            <PasswordInput
+              id="login-password"
+              autoComplete="current-password"
+              placeholder="Masukkan password Anda"
+              value={password}
+              onChange={setPassword}
+              disabled={isBusy}
+            />
           </div>
 
           <Button
-            type="button"
-            variant="outline"
-            className="w-full"
-            onClick={handleGoogle}
+            type="submit"
             disabled={isBusy}
+            className={cn(
+              "group h-12 w-full rounded-xl text-[15px] font-medium",
+              "shadow-[0_14px_30px_-14px_rgba(0,31,31,0.55)] transition-all",
+              "hover:-translate-y-px hover:shadow-[0_18px_36px_-14px_rgba(0,31,31,0.6)]",
+            )}
           >
-            {isGoogleLoading ? (
+            {isSubmitting ? "Memproses..." : "Masuk"}
+            {isSubmitting ? (
               <Loader2 className="size-4 animate-spin" />
-            ) : null}
-            Lanjutkan dengan Google
+            ) : (
+              <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
+            )}
           </Button>
         </form>
+      </div>
 
-        <p className="mt-4 text-center text-xs text-muted-foreground">
-          Belum punya akun?{" "}
-          <Link href="/signup" className="font-medium hover:underline">
-            Daftarkan instansi Anda
-          </Link>
-        </p>
-      </CardContent>
-    </Card>
-  );
-}
+      <p className="mt-7 text-center text-sm text-lichen-gray">
+        Belum punya akun?{" "}
+          <Link
+          href={nextPath.startsWith("/invite/") ? `/signup?invite=${encodeURIComponent(nextPath.slice("/invite/".length))}` : "/signup"}
+          className="font-medium text-forest-ink underline decoration-forest-ink/40 decoration-2 underline-offset-4 transition-colors hover:decoration-forest-ink"
+        >
+          Buat akun
+        </Link>
+      </p>
 
-export function LoginPageFooter() {
-  return (
-    <p className="text-center text-xs text-muted-foreground">
-      <Link href="/" className="hover:underline">
-        Kembali ke beranda
-      </Link>
-    </p>
+      <p className="mt-3 text-center text-xs text-mist">
+        <Link href="/" className="transition-colors hover:text-forest-ink">
+          Kembali ke beranda
+        </Link>
+      </p>
+    </div>
   );
 }

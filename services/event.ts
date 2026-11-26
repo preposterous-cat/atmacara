@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomBytes } from "node:crypto";
 
-import { assertTenantRole, EVENT_MANAGER_ROLES, TENANT_MEMBER_ROLES } from "@/lib/auth/authorize";
+import { assertEventAccess, assertTenantRole, EVENT_MANAGER_ROLES, TENANT_MEMBER_ROLES } from "@/lib/auth/authorize";
 import { AppError } from "@/lib/errors";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { Prisma as PrismaNamespace } from "@/lib/generated/prisma/client";
@@ -39,6 +39,13 @@ export interface CreateEventInput {
   isPaid?: boolean;
   price?: number | string | PrismaNamespace.Decimal;
   currency?: string;
+  paymentMethod?: "GATEWAY" | "BANK_TRANSFER" | "QRIS" | "BANK_AND_QRIS";
+  bankName?: string | null;
+  bankAccountNumber?: string | null;
+  bankAccountName?: string | null;
+  paymentInstructions?: string | null;
+  qrisImageUrl?: string | null;
+  paymentConnectionId?: string | null;
 
   onlinePlatform?: OnlinePlatform | null;
   meetingUrl?: string | null;
@@ -63,6 +70,10 @@ export interface CreateEventInput {
   seoDescription?: string | null;
 
   registrationForm?: Prisma.InputJsonValue | null;
+  eventPeople?: Prisma.InputJsonValue | null;
+  agenda?: Prisma.InputJsonValue | null;
+  organizerContact?: Prisma.InputJsonValue | null;
+  eventPartners?: Prisma.InputJsonValue | null;
 }
 
 /**
@@ -104,6 +115,13 @@ export interface EventSummary {
   isPaid: boolean;
   price: string;
   currency: string;
+  paymentMethod: "GATEWAY" | "BANK_TRANSFER" | "QRIS" | "BANK_AND_QRIS";
+  bankName: string | null;
+  bankAccountNumber: string | null;
+  bankAccountName: string | null;
+  paymentInstructions: string | null;
+  qrisImageUrl: string | null;
+  paymentConnectionId: string | null;
   isPublic: boolean;
   venueName: string | null;
   venueCity: string | null;
@@ -133,7 +151,12 @@ export interface EventDetail extends EventSummary {
   coverImageUrl: string | null;
   virtualBackgroundUrl: string | null;
   themeColor: string | null;
+  certificateEnabled: boolean;
   version: number;
+  eventPeople: unknown[];
+  agenda: Record<string, unknown> | null;
+  organizerContact: Record<string, unknown> | null;
+  eventPartners: unknown[];
 }
 
 /** Why the public registration form is (not) available. */
@@ -166,6 +189,12 @@ export interface PublicEventDetail {
   isPaid: boolean;
   price: string;
   currency: string;
+  paymentMethod: "GATEWAY" | "BANK_TRANSFER" | "QRIS" | "BANK_AND_QRIS";
+  bankName: string | null;
+  bankAccountNumber: string | null;
+  bankAccountName: string | null;
+  paymentInstructions: string | null;
+  qrisImageUrl: string | null;
   onlinePlatform: OnlinePlatform | null;
   venueName: string | null;
   venueAddress: string | null;
@@ -177,6 +206,10 @@ export interface PublicEventDetail {
   themeColor: string | null;
   registrationState: PublicRegistrationState;
   hasStarted: boolean;
+  eventPeople: unknown[];
+  agenda: Record<string, unknown> | null;
+  organizerContact: Record<string, unknown> | null;
+  eventPartners: unknown[];
 }
 
 // ============================================================================
@@ -203,6 +236,13 @@ const eventSummarySelect = {
   isPaid: true,
   price: true,
   currency: true,
+  paymentMethod: true,
+  bankName: true,
+  bankAccountNumber: true,
+  bankAccountName: true,
+  paymentInstructions: true,
+  qrisImageUrl: true,
+  paymentConnectionId: true,
   isPublic: true,
   venueName: true,
   venueCity: true,
@@ -225,7 +265,12 @@ const eventDetailSelect = {
   coverImageUrl: true,
   virtualBackgroundUrl: true,
   themeColor: true,
+  certificateEnabled: true,
   version: true,
+  eventPeople: true,
+  agenda: true,
+  organizerContact: true,
+  eventPartners: true,
 } satisfies Prisma.EventSelect;
 
 type EventDetailRow = Prisma.EventGetPayload<{
@@ -266,6 +311,13 @@ function toEventSummary(event: EventSummaryRow): EventSummary {
     isPaid: event.isPaid,
     price: event.price.toString(),
     currency: event.currency,
+    paymentMethod: event.paymentMethod,
+    bankName: event.bankName,
+    bankAccountNumber: event.bankAccountNumber,
+    bankAccountName: event.bankAccountName,
+    paymentInstructions: event.paymentInstructions,
+    qrisImageUrl: event.qrisImageUrl,
+    paymentConnectionId: event.paymentConnectionId,
     isPublic: event.isPublic,
     venueName: event.venueName,
     venueCity: event.venueCity,
@@ -286,7 +338,12 @@ function toEventDetail(event: EventDetailRow): EventDetail {
     coverImageUrl: event.coverImageUrl,
     virtualBackgroundUrl: event.virtualBackgroundUrl,
     themeColor: event.themeColor,
+    certificateEnabled: event.certificateEnabled,
     version: event.version,
+    eventPeople: Array.isArray(event.eventPeople) ? event.eventPeople : [],
+    agenda: event.agenda && typeof event.agenda === "object" && !Array.isArray(event.agenda) ? event.agenda as Record<string, unknown> : null,
+    organizerContact: event.organizerContact && typeof event.organizerContact === "object" && !Array.isArray(event.organizerContact) ? event.organizerContact as Record<string, unknown> : null,
+    eventPartners: Array.isArray(event.eventPartners) ? event.eventPartners : [],
   };
 }
 
@@ -353,6 +410,11 @@ function validateEventWindow(input: {
   isPaid: boolean;
   price: PrismaNamespace.Decimal;
   currency: string;
+  paymentMethod?: "GATEWAY" | "BANK_TRANSFER" | "QRIS" | "BANK_AND_QRIS";
+  bankName?: string | null;
+  bankAccountNumber?: string | null;
+  bankAccountName?: string | null;
+  qrisImageUrl?: string | null;
 }): void {
   const { startAt, endAt, registrationOpensAt, registrationClosesAt } = input;
 
@@ -417,6 +479,15 @@ function validateEventWindow(input: {
 
   if (!/^[A-Z]{3}$/.test(input.currency)) {
     throw new AppError("VALIDATION", "Mata uang harus kode ISO 4217 (3 huruf).");
+  }
+  const method = input.paymentMethod;
+  if (input.isPaid && method !== undefined && method !== "GATEWAY") {
+    const needsBank = method === "BANK_TRANSFER" || method === "BANK_AND_QRIS";
+    const needsQris = method === "QRIS" || method === "BANK_AND_QRIS";
+    if (needsBank && (!input.bankName?.trim() || !input.bankAccountNumber?.trim() || !input.bankAccountName?.trim())) {
+      throw new AppError("VALIDATION", "Lengkapi nama bank, nomor rekening, dan nama pemilik rekening.");
+    }
+    if (needsQris && !input.qrisImageUrl) throw new AppError("VALIDATION", "Unggah gambar QRIS untuk metode pembayaran ini.");
   }
 }
 
@@ -490,6 +561,12 @@ export async function createEvent(
   const price = toDecimal(input.price ?? 0, "Harga tiket");
   const currency = (input.currency ?? "IDR").toUpperCase();
   const online = isOnlineEvent(input.type);
+  const paymentConnection = input.isPaid && (input.paymentMethod ?? "GATEWAY") === "GATEWAY"
+    ? await prisma.paymentConnection.findFirst({ where: { id: input.paymentConnectionId ?? undefined, tenantId, provider: "MIDTRANS", status: "CONNECTED" }, select: { id: true } })
+    : null;
+  if (input.isPaid && (input.paymentMethod ?? "GATEWAY") === "GATEWAY" && !paymentConnection) {
+    throw new AppError("VALIDATION", "Hubungkan akun Midtrans organizer terlebih dahulu sebelum memilih gateway.");
+  }
 
   validateEventWindow({
     startAt: input.startAt,
@@ -500,6 +577,11 @@ export async function createEvent(
     isPaid: input.isPaid ?? false,
     price,
     currency,
+    paymentMethod: input.paymentMethod,
+    bankName: input.bankName,
+    bankAccountNumber: input.bankAccountNumber,
+    bankAccountName: input.bankAccountName,
+    qrisImageUrl: input.qrisImageUrl,
   });
 
   const baseData = compact({
@@ -520,6 +602,13 @@ export async function createEvent(
     isPaid: input.isPaid ?? false,
     price,
     currency,
+    paymentMethod: input.paymentMethod ?? "GATEWAY",
+    bankName: input.bankName?.trim() || null,
+    bankAccountNumber: input.bankAccountNumber?.trim() || null,
+    bankAccountName: input.bankAccountName?.trim() || null,
+    paymentInstructions: input.paymentInstructions?.trim() || null,
+    qrisImageUrl: input.qrisImageUrl ?? null,
+    paymentConnectionId: paymentConnection?.id ?? null,
     onlinePlatform: online ? (input.onlinePlatform ?? null) : null,
     meetingUrl: online ? input.meetingUrl?.trim() || null : null,
     meetingPassword: online ? input.meetingPassword?.trim() || null : null,
@@ -546,6 +635,10 @@ export async function createEvent(
               ? PrismaNamespace.DbNull
               : input.registrationForm,
         }),
+    eventPeople: input.eventPeople === undefined ? undefined : input.eventPeople === null ? PrismaNamespace.DbNull : input.eventPeople,
+    agenda: input.agenda === undefined ? undefined : input.agenda === null ? PrismaNamespace.DbNull : input.agenda,
+    organizerContact: input.organizerContact === undefined ? undefined : input.organizerContact === null ? PrismaNamespace.DbNull : input.organizerContact,
+    eventPartners: input.eventPartners === undefined ? undefined : input.eventPartners === null ? PrismaNamespace.DbNull : input.eventPartners,
   });
 
   const baseSlug = slugify(input.slug?.trim() || input.title);
@@ -608,6 +701,13 @@ export async function updateEvent(
       isPaid: true,
       price: true,
       currency: true,
+      paymentMethod: true,
+      paymentConnectionId: true,
+      bankName: true,
+      bankAccountNumber: true,
+      bankAccountName: true,
+      paymentInstructions: true,
+      qrisImageUrl: true,
     },
   });
 
@@ -629,6 +729,15 @@ export async function updateEvent(
   }
 
   const online = isOnlineEvent(input.type ?? existing.type);
+  const paymentMethod = input.paymentMethod ?? existing.paymentMethod;
+  const isPaid = input.isPaid ?? existing.isPaid;
+  const paymentConnectionId = input.paymentConnectionId ?? existing.paymentConnectionId;
+  const paymentConnection = isPaid && paymentMethod === "GATEWAY"
+    ? await prisma.paymentConnection.findFirst({ where: { id: paymentConnectionId ?? undefined, tenantId: existing.tenantId, provider: "MIDTRANS", status: "CONNECTED" }, select: { id: true } })
+    : null;
+  if (isPaid && paymentMethod === "GATEWAY" && !paymentConnection) {
+    throw new AppError("VALIDATION", "Hubungkan akun Midtrans organizer terlebih dahulu sebelum memilih gateway.");
+  }
 
   const merged = {
     startAt: input.startAt ?? existing.startAt,
@@ -642,12 +751,19 @@ export async function updateEvent(
         ? input.registrationClosesAt
         : existing.registrationClosesAt,
     quota: input.quota !== undefined ? input.quota : existing.quota,
-    isPaid: input.isPaid ?? existing.isPaid,
+    isPaid,
     price:
       input.price !== undefined
         ? toDecimal(input.price, "Harga tiket")
         : existing.price,
     currency: (input.currency ?? existing.currency).toUpperCase(),
+    paymentMethod,
+    bankName: input.bankName === undefined ? existing.bankName : input.bankName,
+    bankAccountNumber: input.bankAccountNumber === undefined ? existing.bankAccountNumber : input.bankAccountNumber,
+    bankAccountName: input.bankAccountName === undefined ? existing.bankAccountName : input.bankAccountName,
+    qrisImageUrl: input.qrisImageUrl === undefined ? existing.qrisImageUrl : input.qrisImageUrl,
+    paymentConnectionId: paymentConnection?.id,
+    paymentInstructions: input.paymentInstructions === undefined ? existing.paymentInstructions : input.paymentInstructions,
   };
 
   validateEventWindow(merged);
@@ -683,6 +799,13 @@ export async function updateEvent(
     isPaid: input.isPaid,
     price: input.price === undefined ? undefined : merged.price,
     currency: input.currency === undefined ? undefined : merged.currency,
+    paymentMethod: input.paymentMethod,
+    bankName: input.bankName === undefined ? undefined : input.bankName?.trim() || null,
+    bankAccountNumber: input.bankAccountNumber === undefined ? undefined : input.bankAccountNumber?.trim() || null,
+    bankAccountName: input.bankAccountName === undefined ? undefined : input.bankAccountName?.trim() || null,
+    paymentInstructions: input.paymentInstructions === undefined ? undefined : input.paymentInstructions?.trim() || null,
+    qrisImageUrl: input.qrisImageUrl,
+    paymentConnectionId: input.paymentMethod === undefined && input.paymentConnectionId === undefined ? undefined : paymentMethod === "GATEWAY" ? paymentConnection?.id ?? null : null,
     onlinePlatform: online ? input.onlinePlatform : null,
     meetingUrl: online
       ? input.meetingUrl === undefined
@@ -717,6 +840,10 @@ export async function updateEvent(
               ? PrismaNamespace.DbNull
               : input.registrationForm,
         }),
+    eventPeople: input.eventPeople === undefined ? undefined : input.eventPeople === null ? PrismaNamespace.DbNull : input.eventPeople,
+    agenda: input.agenda === undefined ? undefined : input.agenda === null ? PrismaNamespace.DbNull : input.agenda,
+    organizerContact: input.organizerContact === undefined ? undefined : input.organizerContact === null ? PrismaNamespace.DbNull : input.organizerContact,
+    eventPartners: input.eventPartners === undefined ? undefined : input.eventPartners === null ? PrismaNamespace.DbNull : input.eventPartners,
     version: { increment: 1 },
   });
 
@@ -874,9 +1001,80 @@ export async function archiveEvent(
     );
   }
 
+  await prisma.auditLog.create({
+    data: {
+      tenantId: existing.tenantId,
+      actorId: userId,
+      action: "EVENT_ARCHIVED",
+      entityType: "Event",
+      entityId: eventId,
+      beforeData: { status: existing.status },
+      afterData: { status: "ARCHIVED", deletedAt: now.toISOString() },
+    },
+  });
+
   return getSummaryOrThrow(eventId, existing.tenantId, {
     includeDeleted: true,
   });
+}
+
+export async function closeRegistration(
+  eventId: string,
+  userId: string,
+): Promise<EventSummary> {
+  const existing = await prisma.event.findFirst({
+    where: { id: eventId, deletedAt: null },
+    select: { tenantId: true, status: true },
+  });
+
+  if (!existing) {
+    throw new AppError("EVENT_NOT_FOUND", "Event tidak ditemukan.");
+  }
+
+  await assertTenantRole(prisma, {
+    tenantId: existing.tenantId,
+    userId,
+    roles: EVENT_MANAGER_ROLES,
+  });
+
+  if (existing.status === "REGISTRATION_CLOSED") {
+    return getSummaryOrThrow(eventId, existing.tenantId);
+  }
+
+  if (existing.status !== "PUBLISHED" && existing.status !== "ONGOING") {
+    throw new AppError(
+      "INVALID_STATUS_TRANSITION",
+      "Pendaftaran hanya dapat ditutup untuk event yang sedang terbit atau berlangsung.",
+    );
+  }
+
+  const updated = await prisma.event.updateMany({
+    where: {
+      id: eventId,
+      tenantId: existing.tenantId,
+      deletedAt: null,
+      status: existing.status,
+    },
+    data: { status: "REGISTRATION_CLOSED", version: { increment: 1 } },
+  });
+
+  if (updated.count !== 1) {
+    throw new AppError("CONFLICT", "Status event berubah. Muat ulang lalu coba lagi.");
+  }
+
+  await prisma.auditLog.create({
+    data: {
+      tenantId: existing.tenantId,
+      actorId: userId,
+      action: "EVENT_REGISTRATION_CLOSED",
+      entityType: "Event",
+      entityId: eventId,
+      beforeData: { status: existing.status },
+      afterData: { status: "REGISTRATION_CLOSED" },
+    },
+  });
+
+  return getSummaryOrThrow(eventId, existing.tenantId);
 }
 
 // ============================================================================
@@ -889,10 +1087,11 @@ export async function getEventById(
 ): Promise<EventDetail> {
   const event = await findEventOrThrow(eventId);
 
-  await assertTenantRole(prisma, {
-    tenantId: event.tenantId,
+  await assertEventAccess(prisma, {
+    eventId: event.id,
     userId,
     roles: TENANT_MEMBER_ROLES,
+    staffRoles: ["CHECKIN_OPERATOR"],
   });
 
   return getDetailOrThrow(eventId, event.tenantId);
@@ -903,6 +1102,10 @@ export async function listEvents(
   userId: string,
   input: ListEventsInput = {},
 ): Promise<ListEventsResult> {
+  const membership = await prisma.membership.findUnique({
+    where: { tenantId_userId: { tenantId, userId } },
+    select: { role: true, status: true },
+  });
   await assertTenantRole(prisma, {
     tenantId,
     userId,
@@ -920,6 +1123,9 @@ export async function listEvents(
     tenantId,
     deletedAt: input.includeArchived ? undefined : null,
     status: input.status,
+    ...(membership?.role === "STAFF"
+      ? { staff: { some: { userId, tenantId, role: "CHECKIN_OPERATOR" } } }
+      : {}),
     ...(search
       ? {
           OR: [
@@ -974,6 +1180,12 @@ const publicEventSelect = {
   isPaid: true,
   price: true,
   currency: true,
+  paymentMethod: true,
+  bankName: true,
+  bankAccountNumber: true,
+  bankAccountName: true,
+  paymentInstructions: true,
+  qrisImageUrl: true,
   onlinePlatform: true,
   venueName: true,
   venueAddress: true,
@@ -983,6 +1195,10 @@ const publicEventSelect = {
   mapsUrl: true,
   coverImageUrl: true,
   themeColor: true,
+  eventPeople: true,
+  agenda: true,
+  organizerContact: true,
+  eventPartners: true,
   tenant: { select: { name: true, slug: true } },
 } satisfies Prisma.EventSelect;
 
@@ -1082,6 +1298,12 @@ export async function getPublicEventBySlug(
     isPaid: event.isPaid,
     price: event.price.toString(),
     currency: event.currency,
+    paymentMethod: event.paymentMethod,
+    bankName: event.bankName,
+    bankAccountNumber: event.bankAccountNumber,
+    bankAccountName: event.bankAccountName,
+    paymentInstructions: event.paymentInstructions,
+    qrisImageUrl: event.qrisImageUrl,
     onlinePlatform: event.onlinePlatform,
     venueName: event.venueName,
     venueAddress: event.venueAddress,
@@ -1091,6 +1313,10 @@ export async function getPublicEventBySlug(
     mapsUrl: event.mapsUrl,
     coverImageUrl: event.coverImageUrl,
     themeColor: event.themeColor,
+    eventPeople: Array.isArray(event.eventPeople) ? event.eventPeople : [],
+    agenda: event.agenda && typeof event.agenda === "object" && !Array.isArray(event.agenda) ? event.agenda as Record<string, unknown> : null,
+    organizerContact: event.organizerContact && typeof event.organizerContact === "object" && !Array.isArray(event.organizerContact) ? event.organizerContact as Record<string, unknown> : null,
+    eventPartners: Array.isArray(event.eventPartners) ? event.eventPartners : [],
     registrationState: resolvePublicRegistrationState(event, now),
     hasStarted: now >= event.startAt.getTime(),
   };

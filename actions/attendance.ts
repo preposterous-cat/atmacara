@@ -75,6 +75,13 @@ const scanTicketSchema = z.object({
    * after a network failure without creating a duplicate attendance row.
    */
   clientEventId: z.string().trim().min(8).max(64).nullish(),
+
+  /**
+   * How the ticket code reached the server. Manual entry (typing the short
+   * ticket code) is audited separately from a real camera QR scan so reports
+   * stay accurate. Defaults to QR_SCAN for older clients.
+   */
+  method: z.enum(["QR_SCAN", "MANUAL"]).optional(),
 });
 
 const eventIdSchema = z.object({ eventId: uuidSchema });
@@ -165,7 +172,7 @@ export async function scanTicketAction(
       eventId: parsed.eventId,
       qrToken: parsed.qrToken,
       scannedById: user.id,
-      method: "QR_SCAN",
+      method: parsed.method ?? "QR_SCAN",
       sessionId: parsed.sessionId ?? null,
       clientEventId: parsed.clientEventId ?? null,
       ipAddress,

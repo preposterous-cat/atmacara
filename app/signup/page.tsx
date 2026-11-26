@@ -1,23 +1,46 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { Suspense } from "react";
 
+import { AuthShell } from "@/components/auth/auth-shell";
 import { SignupForm } from "@/components/auth/signup-form";
+import { getInvitationPreview } from "@/services/team";
 
 export const metadata: Metadata = {
   title: "Daftar",
 };
 
-export default function SignupPage() {
+export default function SignupPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ invite?: string }>;
+}) {
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-muted/30 p-4">
-      <div className="w-full max-w-md">
-        <SignupForm />
-        <p className="mt-4 text-center text-xs text-muted-foreground">
-          <Link href="/" className="hover:underline">
-            Kembali ke beranda
-          </Link>
-        </p>
-      </div>
-    </div>
+    <AuthShell mode="signup">
+      <Suspense fallback={<SignupFallback />}>
+        <SignupContent searchParams={searchParams} />
+      </Suspense>
+    </AuthShell>
   );
+}
+
+async function SignupContent({
+  searchParams,
+}: {
+  searchParams: Promise<{ invite?: string }>;
+}) {
+  const { invite } = await searchParams;
+  const invitation = invite
+    ? await getInvitationPreview({ token: invite, userId: null })
+    : null;
+  return (
+    <SignupForm
+      inviteToken={invite}
+      invitationEmail={invitation?.email}
+      invitationTenantName={invitation?.tenantName}
+    />
+  );
+}
+
+function SignupFallback() {
+  return <div className="h-[680px]" aria-hidden />;
 }

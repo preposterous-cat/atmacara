@@ -173,6 +173,7 @@ export function CheckInScanner({
         qrToken: token,
         sessionId,
         clientEventId: newClientEventId(),
+        method: source === "manual" ? "MANUAL" : "QR_SCAN",
       });
 
       if (!result.success) {
@@ -520,7 +521,7 @@ function StatTile({
       <p
         className={
           tone === "success"
-            ? "mt-1 font-heading text-xl font-semibold text-emerald-600"
+            ? "mt-1 font-heading text-xl font-medium text-deep-forest"
             : "mt-1 font-heading text-xl font-semibold"
         }
       >
@@ -556,7 +557,7 @@ function ScanOutcomeCard({
 
   return (
     <Alert>
-      <CheckCircle2 className="size-4 text-emerald-600" />
+      <CheckCircle2 className="size-4 text-deep-forest" />
       <AlertTitle>
         {duplicate ? "Peserta sudah tercatat hadir" : "Check-in berhasil"}
       </AlertTitle>

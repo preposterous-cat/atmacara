@@ -1,9 +1,11 @@
 import "server-only";
 
 import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
 
 import { getCurrentUser } from "@/lib/auth/session";
 import type { TenantRole } from "@/lib/generated/prisma/enums";
+import type { Prisma } from "@/lib/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 
 export interface DashboardTenant {
@@ -16,11 +18,8 @@ export interface DashboardTenant {
 /**
  * Resolves the tenant for the organizer dashboard.
  *
- * Sprint 3 scoping note: a user can belong to multiple tenants, but there is no
- * tenant switcher yet. We pick the highest-privilege active membership
- * (OWNER → ADMIN → ORGANIZER → STAFF → FINANCE, matching the enum order) and the
- * oldest one as a tie-breaker. Replace this with an explicit active-tenant
- * cookie / route segment when the switcher ships.
+ * The active tenant cookie is only a preference; membership is revalidated on
+ * every request and never grants authority by itself.
  */
 export async function getDashboardTenant(): Promise<DashboardTenant | null> {
   const user = await getCurrentUser();
@@ -29,15 +28,27 @@ export async function getDashboardTenant(): Promise<DashboardTenant | null> {
     redirect("/login?next=/dashboard");
   }
 
-  const membership = await prisma.membership.findFirst({
-    where: {
-      userId: user.id,
-      status: "ACTIVE",
-      tenant: {
-        deletedAt: null,
-        status: { notIn: ["SUSPENDED", "CANCELLED", "ARCHIVED"] },
-      },
+  const activeMembershipWhere: Prisma.MembershipWhereInput = {
+    userId: user.id,
+    status: "ACTIVE" as const,
+    tenant: {
+      deletedAt: null,
+      status: { notIn: ["SUSPENDED", "CANCELLED", "ARCHIVED"] },
     },
+  };
+  const cookieStore = await cookies();
+  const activeTenantId = cookieStore.get(`eventra-active-tenant-${user.id}`)?.value;
+  const selected = activeTenantId
+    ? await prisma.membership.findFirst({
+        where: { ...activeMembershipWhere, tenantId: activeTenantId },
+        select: {
+          role: true,
+          tenant: { select: { id: true, name: true, slug: true } },
+        },
+      })
+    : null;
+  const membership = selected ?? await prisma.membership.findFirst({
+    where: activeMembershipWhere,
     select: {
       role: true,
       tenant: { select: { id: true, name: true, slug: true } },
@@ -53,4 +64,25 @@ export async function getDashboardTenant(): Promise<DashboardTenant | null> {
     slug: membership.tenant.slug,
     role: membership.role,
   };
+}
+
+export async function listDashboardTenants() {
+  const user = await getCurrentUser();
+  if (!user) redirect("/login?next=/dashboard");
+  const memberships = await prisma.membership.findMany({
+    where: {
+      userId: user.id,
+      status: "ACTIVE",
+      tenant: {
+        deletedAt: null,
+        status: { notIn: ["SUSPENDED", "CANCELLED", "ARCHIVED"] },
+      },
+    },
+    select: {
+      role: true,
+      tenant: { select: { id: true, name: true, slug: true } },
+    },
+    orderBy: [{ createdAt: "asc" }],
+  });
+  return memberships.map(({ tenant, role }) => ({ ...tenant, role }));
 }

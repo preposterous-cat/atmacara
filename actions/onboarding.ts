@@ -6,8 +6,10 @@ import { z } from "zod";
 import { getSiteOrigin } from "@/lib/auth/site-url";
 import { mapSignUpError } from "@/lib/auth/signup-errors";
 import { syncSupabaseUser } from "@/lib/auth/sync-user";
+import { prisma } from "@/lib/prisma";
 import { createClient } from "@/lib/supabase/server";
 import { provisionTenantForNewUser } from "@/services/onboarding";
+import { acceptTeamInvitation } from "@/services/team";
 
 /**
  * Self-service signup: creates the Supabase identity, lets the SQL trigger
@@ -25,6 +27,7 @@ export type OnboardingResult =
       needsEmailConfirmation: boolean;
       message?: string;
       tenantSlug?: string;
+      invitationAccepted?: boolean;
     }
   | {
       ok: false;
@@ -44,6 +47,11 @@ const organizationNameSchema = z
   .max(160, "Nama instansi maksimal 160 karakter.")
   .transform((value) => value.replace(/\s+/g, " "));
 
+const optionalOrganizationNameSchema = z.preprocess(
+  (value) => (typeof value === "string" && !value.trim() ? undefined : value),
+  organizationNameSchema.optional(),
+);
+
 const signUpWithTenantSchema = z.object({
   name: displayNameSchema,
   email: z
@@ -52,12 +60,17 @@ const signUpWithTenantSchema = z.object({
     .toLowerCase()
     .min(1, "Email wajib diisi.")
     .max(254, "Email terlalu panjang.")
-    .email("Format email tidak valid."),
+    .email("Format email tidak valid.")
+    .optional(),
   password: z
     .string()
     .min(8, "Password minimal 8 karakter.")
     .max(72, "Password maksimal 72 karakter."),
-  organizationName: organizationNameSchema,
+  organizationName: optionalOrganizationNameSchema,
+  inviteToken: z.string().trim().min(1).max(256).optional(),
+}).refine((value) => Boolean(value.inviteToken || value.organizationName), {
+  message: "Nama instansi wajib diisi.",
+  path: ["organizationName"],
 });
 
 export type SignUpWithTenantInput = z.input<typeof signUpWithTenantSchema>;
@@ -75,18 +88,37 @@ export async function signUpWithTenantAction(
     };
   }
 
-  const { name, email, password, organizationName } = parsed.data;
+  const { name, password, inviteToken } = parsed.data;
+  let email = parsed.data.email;
+  const organizationName = parsed.data.organizationName ?? "";
   const origin = await getSiteOrigin();
   const supabase = await createClient();
+  const callbackNext = inviteToken
+    ? `/invite/${encodeURIComponent(inviteToken)}`
+    : "/dashboard";
+
+  if (inviteToken) {
+    const invitation = await getPendingInvitation(inviteToken, email);
+    if (!invitation) {
+      return {
+        ok: false,
+        error: "Undangan tidak valid atau email tidak sesuai.",
+      };
+    }
+    email = invitation.email;
+  } else if (!email) {
+    return { ok: false, error: "Email wajib diisi." };
+  }
 
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
     options: {
-      // `name` feeds the auth trigger; `organization_name` is kept in auth
-      // metadata as an audit trail for the tenant created right below.
-      data: { name, organization_name: organizationName },
-      emailRedirectTo: `${origin}/auth/callback?next=/dashboard`,
+      data: {
+        name,
+        ...(inviteToken ? {} : { organization_name: organizationName }),
+      },
+      emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(callbackNext)}`,
     },
   });
 
@@ -98,12 +130,17 @@ export async function signUpWithTenantAction(
     return { ok: false, error: "Pendaftaran gagal. Silakan coba lagi." };
   }
 
-  // For an email that is already registered, Supabase returns an obfuscated
-  // user with no identities. Provisioning a tenant here would hand a stranger's
-  // account an OWNER membership, so bail out with a neutral message.
+  // Supabase returns an obfuscated user with no identities for registered emails.
   const isNewIdentity = (data.user.identities?.length ?? 0) > 0;
 
   if (!isNewIdentity) {
+    if (inviteToken) {
+      return {
+        ok: false,
+        error:
+          "Email ini sudah terdaftar. Masuk menggunakan akun tersebut untuk menerima undangan. Jika aksesnya keliru, hubungi Owner atau Admin workspace terkait untuk menghapus Anda dari anggota.",
+      };
+    }
     return {
       ok: true,
       needsEmailConfirmation: true,
@@ -126,23 +163,22 @@ export async function signUpWithTenantAction(
     };
   }
 
-  let tenantSlug: string;
-
-  try {
-    const tenant = await provisionTenantForNewUser({
-      userId: prismaUser.id,
-      organizationName,
-    });
-    tenantSlug = tenant.tenantSlug;
-  } catch (provisionError) {
-    // The identity now exists, so a retry of the form would fail with
-    // "email already registered". Surface an actionable message instead.
-    console.error("[onboarding] Tenant provisioning failed:", provisionError);
-    return {
-      ok: false,
-      error:
-        "Akun berhasil dibuat, tetapi instansi gagal disiapkan. Silakan masuk lalu hubungi dukungan.",
-    };
+  let tenantSlug: string | undefined;
+  if (!inviteToken) {
+    try {
+      const tenant = await provisionTenantForNewUser({
+        userId: prismaUser.id,
+        organizationName,
+      });
+      tenantSlug = tenant.tenantSlug;
+    } catch (provisionError) {
+      console.error("[onboarding] Tenant provisioning failed:", provisionError);
+      return {
+        ok: false,
+        error:
+          "Akun berhasil dibuat, tetapi instansi gagal disiapkan. Silakan masuk lalu hubungi dukungan.",
+      };
+    }
   }
 
   revalidatePath("/", "layout");
@@ -150,6 +186,30 @@ export async function signUpWithTenantAction(
   // Auto-confirm projects return a session immediately: the client can go
   // straight to the dashboard.
   if (data.session) {
+    if (inviteToken) {
+      try {
+        if (!(await getPendingInvitation(inviteToken, email))) {
+          throw new Error("Invitation is no longer valid for this email.");
+        }
+        await acceptTeamInvitation({
+          token: inviteToken,
+          userId: prismaUser.id,
+        });
+      } catch (acceptError) {
+        console.error("[onboarding] Invitation acceptance failed:", acceptError);
+        return {
+          ok: false,
+          error:
+            "Akun berhasil dibuat, tetapi undangan gagal diterima. Buka kembali link undangan.",
+        };
+      }
+      revalidatePath("/", "layout");
+      return {
+        ok: true,
+        needsEmailConfirmation: false,
+        invitationAccepted: true,
+      };
+    }
     return {
       ok: true,
       needsEmailConfirmation: false,
@@ -162,6 +222,28 @@ export async function signUpWithTenantAction(
     needsEmailConfirmation: true,
     tenantSlug,
     message:
-      "Pendaftaran berhasil. Kami mengirim tautan konfirmasi ke email Anda — buka tautan tersebut, lalu masuk ke dashboard.",
+      inviteToken
+        ? "Akun dibuat. Konfirmasi email Anda, lalu buka kembali undangan untuk bergabung ke ruang kerja."
+        : "Pendaftaran berhasil. Kami mengirim tautan konfirmasi ke email Anda — buka tautan tersebut, lalu masuk ke dashboard.",
   };
+}
+
+async function getPendingInvitation(token: string, email?: string) {
+  const invitation = await prisma.tenantInvitation.findUnique({
+    where: { token },
+    select: {
+      email: true,
+      status: true,
+      expiresAt: true,
+      tenant: { select: { deletedAt: true, status: true } },
+    },
+  });
+  return invitation &&
+    invitation.status === "PENDING" &&
+    invitation.expiresAt > new Date() &&
+    (!email || invitation.email.toLowerCase() === email.toLowerCase()) &&
+    !invitation.tenant.deletedAt &&
+    !["SUSPENDED", "CANCELLED", "ARCHIVED"].includes(invitation.tenant.status)
+    ? invitation
+    : null;
 }

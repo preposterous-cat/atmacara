@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { connection } from "next/server";
 import {
+  Award,
   CalendarClock,
   ChevronLeft,
   CircleAlert,
@@ -17,7 +18,9 @@ import { getEventAction } from "@/actions/event";
 import { EventStatusBadge } from "@/components/events/status-badge";
 import { ExportAttendeesButton } from "@/components/events/export-attendees-button";
 import { PublishEventButton } from "@/components/events/publish-event-button";
+import { EventStatusActions } from "@/components/events/event-status-actions";
 import { MarkdownContent } from "@/components/events/markdown-content";
+import { EventPublicSections } from "@/components/events/event-public-sections";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
@@ -28,6 +31,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { requireDashboardViewer } from "@/lib/auth/access";
+import { canManageEvents } from "@/lib/auth/authorize";
 import { formatCurrency, formatDateTime, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { EventSummary } from "@/services/event";
@@ -73,6 +78,8 @@ async function EventDetailSection({
   const { id } = await params;
   await connection();
 
+  const { tenant } = await requireDashboardViewer();
+
   const result = await getEventAction({ eventId: id });
 
   if (!result.success) {
@@ -108,21 +115,59 @@ async function EventDetailSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href={`/dashboard/events/${event.id}/edit`}
-            className={buttonVariants({ variant: "outline" })}
-          >
-            <Pencil className="size-4" />
-            Edit
-          </Link>
-          <Link
-            href={`/dashboard/events/${event.id}/check-in`}
+          {canManageEvents(tenant.role) ? (
+            <Link
+              href={`/dashboard/events/${event.id}/edit`}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Pencil className="size-4" />
+              Edit
+            </Link>
+          ) : null}
+           <Link
+             href={`/dashboard/events/${event.id}/check-in`}
             className={buttonVariants({ variant: "secondary" })}
           >
             <QrCode className="size-4" />
             Check-in
-          </Link>
-          <ExportAttendeesButton eventId={event.id} />
+           </Link>
+          {canManageEvents(tenant.role) ? (
+            <Link
+              href={`/dashboard/events/${event.id}/participants`}
+              className={buttonVariants({ variant: "secondary" })}
+            >
+              <Users className="size-4" />
+              Peserta
+            </Link>
+          ) : null}
+          {canManageEvents(tenant.role) ? (
+            <Link
+              href={`/dashboard/events/${event.id}/staff`}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              Event staff
+            </Link>
+          ) : null}
+          {canManageEvents(tenant.role) ? (
+            <Link
+              href={`/dashboard/events/${event.id}/communication`}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              Komunikasi
+            </Link>
+          ) : null}
+          {canManageEvents(tenant.role) ? (
+            <>
+              <Link
+                href={`/dashboard/events/${event.id}/certificate`}
+                className={buttonVariants({ variant: "outline" })}
+              >
+                <Award className="size-4" />
+                Sertifikat & Survei
+              </Link>
+              <ExportAttendeesButton eventId={event.id} />
+            </>
+          ) : null}
           {event.status === "PUBLISHED" ? (
             <Link
               href={publicHref}
@@ -136,6 +181,9 @@ async function EventDetailSection({
           ) : null}
           {event.status === "DRAFT" ? (
             <PublishEventButton eventId={event.id} />
+          ) : null}
+          {canManageEvents(tenant.role) ? (
+            <EventStatusActions eventId={event.id} status={event.status} />
           ) : null}
         </div>
       </div>
@@ -207,7 +255,7 @@ async function EventDetailSection({
               value={event.requiresApproval ? "Ya" : "Tidak"}
             />
             <DetailItem
-              label="Waitlist"
+              label="Daftar tunggu"
               value={event.waitlistEnabled ? "Aktif" : "Nonaktif"}
             />
             <DetailItem
@@ -285,6 +333,7 @@ async function EventDetailSection({
           </CardContent>
         </Card>
       </div>
+      <EventPublicSections eventPeople={event.eventPeople} agenda={event.agenda} organizerContact={event.organizerContact} eventPartners={event.eventPartners} />
     </div>
   );
 }

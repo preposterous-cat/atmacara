@@ -1,5 +1,7 @@
 import "server-only";
 
+import { cache } from "react";
+
 import { AppError } from "@/lib/errors";
 import type { GlobalRole } from "@/lib/generated/prisma/enums";
 import { prisma } from "@/lib/prisma";
@@ -19,8 +21,11 @@ export interface CurrentUser {
  * `getClaims()` verifies the JWT (locally through JWKS when available) — do not
  * trust `getSession()` for authorization. The Prisma row is created by the
  * `auth.users` trigger / `syncSupabaseUser()` from Sprint 1.
+ *
+ * Wrapped in React `cache()` so a layout, a nav and the page body share one
+ * verification + user lookup per request.
  */
-export async function getCurrentUser(): Promise<CurrentUser | null> {
+export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   const supabase = await createClient();
   const { data, error } = await supabase.auth.getClaims();
   const authUserId = data?.claims?.sub;
@@ -53,7 +58,7 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
     name: user.name,
     globalRole: user.globalRole,
   };
-}
+});
 
 export async function requireCurrentUser(): Promise<CurrentUser> {
   const user = await getCurrentUser();

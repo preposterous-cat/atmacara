@@ -27,6 +27,16 @@ function getSupabaseImagePatterns(): NonNullable<
 }
 
 const nextConfig: NextConfig = {
+  // Next blocks cross-origin requests to dev-only assets/endpoints by default.
+  // When the app is opened from another device on the LAN (e.g.
+  // http://192.168.6.4:3000), that block also stops the client bundle from
+  // hydrating, so effects like the hero typing animation never start. List the
+  // machine's LAN hostname/IP here, or override with a comma-separated
+  // ALLOWED_DEV_ORIGINS env var. This has no effect on production builds.
+  allowedDevOrigins: (process.env.ALLOWED_DEV_ORIGINS ?? "192.168.6.4")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean),
   experimental: {
     agentFeedback: true,
     // Event banner / virtual background uploads go through a Server Action.

@@ -6,6 +6,8 @@ import { z } from "zod";
 import { runAction, type ActionResult } from "@/lib/action-result";
 import { getCurrentUser, requireCurrentUser } from "@/lib/auth/session";
 import { parseInput } from "@/lib/validation";
+import { requestGuestTicketRecovery } from "@/services/guest-ticket-recovery";
+import { sendGuestTicketEmail } from "@/services/guest-ticket-mail";
 import {
   cancelRegistration,
   registerForEvent,
@@ -38,7 +40,7 @@ const registerForEventSchema = z.object({
     .max(254, "Email terlalu panjang.")
     .email("Format email tidak valid."),
 
-  attendeePhone: z.string().trim().max(32).optional(),
+  attendeePhone: z.string().trim().min(7, "Nomor HP minimal 7 karakter.").max(32, "Nomor HP maksimal 32 karakter.").regex(/^[+\d][\d\s().-]*$/, "Format nomor HP tidak valid."),
   attendeeOrganization: z.string().trim().max(200).optional(),
   attendeeJobTitle: z.string().trim().max(120).optional(),
   attendeeCity: z.string().trim().max(100).optional(),
@@ -57,6 +59,7 @@ const cancelRegistrationSchema = z.object({
   registrationId: uuidSchema,
   reason: z.string().trim().max(500).optional(),
 });
+
 
 export type RegisterForEventActionInput = z.input<typeof registerForEventSchema>;
 export type CancelRegistrationActionInput = z.input<
@@ -103,12 +106,43 @@ export async function registerForEventAction(
     const user = await getCurrentUser();
     const { ipAddress, userAgent } = await getRequestMetadata();
 
-    return registerForEvent({
+    const ticket = await registerForEvent({
       ...parsed,
       userId: user?.id ?? null,
       ipAddress,
       userAgent,
     });
+    const apiKey = process.env.RESEND_API_KEY?.trim();
+    const from = process.env.EMAIL_FROM?.trim();
+    if (ticket.status === "CONFIRMED" && apiKey && from) {
+      try {
+        await sendGuestTicketEmail({
+          apiKey,
+          from,
+          email: ticket.attendeeEmail,
+          eventTitle: ticket.event.title,
+          registrationCode: ticket.registrationCode,
+          qrToken: ticket.qrToken,
+          attendeeName: ticket.attendeeName,
+        });
+      } catch (error) {
+        console.error("[registration] Ticket email failed:", error);
+      }
+    }
+    return ticket;
+  });
+}
+
+const requestTicketRecoverySchema = z.object({
+  attendeeEmail: z.string().trim().toLowerCase().email().max(254),
+  attendeePhone: z.string().trim().min(7).max(32),
+});
+
+export async function requestGuestTicketRecoveryAction(input: z.input<typeof requestTicketRecoverySchema>): Promise<ActionResult<null>> {
+  return runAction(async () => {
+    const parsed = parseInput(requestTicketRecoverySchema, input);
+    await requestGuestTicketRecovery(parsed.attendeeEmail, parsed.attendeePhone);
+    return null;
   });
 }
 

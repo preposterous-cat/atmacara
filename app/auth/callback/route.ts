@@ -7,14 +7,14 @@ import { createClient } from "@/lib/supabase/server";
  * protocol-relative paths such as `//evil.example`.
  */
 function safeNextPath(value: string | null): string {
-  if (!value) return "/dashboard";
+  if (!value) return "/auth/continue";
 
   try {
     const parsed = new URL(value, "http://internal.local");
-    if (parsed.origin !== "http://internal.local") return "/dashboard";
+    if (parsed.origin !== "http://internal.local") return "/auth/continue";
     return `${parsed.pathname}${parsed.search}`;
   } catch {
-    return "/dashboard";
+    return "/auth/continue";
   }
 }
 
@@ -56,5 +56,7 @@ export async function GET(request: Request) {
     );
   }
 
+  // Invitation acceptance remains an explicit action on the invite page. This
+  // prevents an email-confirmation or OAuth callback from consuming a token.
   return NextResponse.redirect(new URL(next, requestUrl.origin));
 }

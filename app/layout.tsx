@@ -1,33 +1,33 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { DM_Sans } from "next/font/google";
 import "./globals.css";
 
 import { Toaster } from "@/components/ui/sonner";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+// Single typeface for the whole product. Lattice calls for Matter; DM Sans is
+// the closest open substitute with the same warm geometric character.
+const dmSans = DM_Sans({
+  variable: "--font-dm-sans",
   subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
   title: {
-    default: "Eventra — Manajemen Event",
+    default: "Eventra | Platform Manajemen Event Instansi & Korporasi",
     template: "%s | Eventra",
   },
   description:
-    "Platform manajemen webinar dan event untuk organizer, admin, dan peserta.",
+    "Platform manajemen webinar, konferensi, dan acara organisasi: kuota terjaga otomatis, tiket QR, sertifikat digital, dan laporan siap unduh untuk instansi, kampus, maupun korporasi.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="id"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      data-scroll-behavior="smooth"
+      className={`${dmSans.variable} h-full antialiased`}
     >
       <body className="flex min-h-full flex-col">
         {children}

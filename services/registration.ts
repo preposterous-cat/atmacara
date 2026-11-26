@@ -112,6 +112,7 @@ const registrationEventSelect = {
   registeredCount: true,
   requiresApproval: true,
   isPaid: true,
+  paymentMethod: true,
   price: true,
   currency: true,
   tenant: { select: { status: true, deletedAt: true } },
@@ -189,8 +190,8 @@ function validateRegistrationInput(
     throw new AppError("VALIDATION", "Format email peserta tidak valid.");
   }
 
-  if (input.attendeePhone && input.attendeePhone.length > 32) {
-    throw new AppError("VALIDATION", "Nomor telepon terlalu panjang.");
+  if (!input.attendeePhone || input.attendeePhone.trim().length < 7 || input.attendeePhone.length > 32 || !/^[+\d][\d\s().-]*$/.test(input.attendeePhone.trim())) {
+    throw new AppError("VALIDATION", "Nomor HP wajib diisi dengan format yang valid.");
   }
 
   if (
@@ -433,7 +434,7 @@ export async function registerForEvent(
 
               attendeeName: input.attendeeName.trim(),
               attendeeEmail,
-              attendeePhone: input.attendeePhone?.trim() || null,
+              attendeePhone: input.attendeePhone!.trim(),
               attendeeOrganization:
                 input.attendeeOrganization?.trim() || null,
               attendeeJobTitle: input.attendeeJobTitle?.trim() || null,

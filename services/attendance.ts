@@ -3,6 +3,7 @@ import "server-only";
 import {
   CHECK_IN_OPERATOR_ROLES,
   EVENT_MANAGER_ROLES,
+  assertEventAccess,
   assertTenantRole,
 } from "@/lib/auth/authorize";
 import { AppError, isAppError } from "@/lib/errors";
@@ -651,10 +652,11 @@ export async function recordCheckIn(
 ): Promise<CheckInResult> {
   const event = await getEventOrThrow(input.eventId);
 
-  await assertTenantRole(prisma, {
-    tenantId: event.tenantId,
+  await assertEventAccess(prisma, {
+    eventId: event.id,
     userId: input.scannedById,
     roles: CHECK_IN_OPERATOR_ROLES,
+    staffRoles: ["CHECKIN_OPERATOR"],
   });
 
   // Offline scanner retry: same client-generated id returns the original row.
@@ -871,10 +873,11 @@ export async function getAttendanceOverview(
 ): Promise<AttendanceOverview> {
   const event = await getEventOrThrow(eventId);
 
-  const actorRole = await assertTenantRole(prisma, {
-    tenantId: event.tenantId,
+  const actorRole = await assertEventAccess(prisma, {
+    eventId: event.id,
     userId,
     roles: CHECK_IN_OPERATOR_ROLES,
+    staffRoles: ["CHECKIN_OPERATOR"],
   });
 
   const now = new Date();

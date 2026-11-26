@@ -8,7 +8,7 @@ import { exportEventAttendeesAction } from "@/actions/reports";
 import { Button } from "@/components/ui/button";
 
 /**
- * Downloads the SPJ attendee/attendance recap as a CSV file.
+ * Downloads the attendee/attendance recap as a CSV file.
  *
  * The Server Action returns the CSV text; the browser converts it to a Blob so
  * the file is saved locally without a server-side temp file or a public URL.
@@ -44,7 +44,7 @@ export function ExportAttendeesButton({ eventId }: { eventId: string }) {
       window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 
       toast.success(
-        `Laporan SPJ diunduh (${result.data.rowCount} peserta, ${result.data.totals.attended} hadir).`,
+        `Laporan diunduh (${result.data.rowCount} peserta, ${result.data.totals.attended} hadir).`,
       );
     } catch {
       toast.error(
@@ -67,7 +67,7 @@ export function ExportAttendeesButton({ eventId }: { eventId: string }) {
       ) : (
         <Download className="size-4" />
       )}
-      {isExporting ? "Menyusun..." : "Ekspor SPJ (CSV)"}
+      {isExporting ? "Menyusun..." : "Unduh laporan (CSV)"}
     </Button>
   );
 }

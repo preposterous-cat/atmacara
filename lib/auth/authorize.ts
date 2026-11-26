@@ -5,6 +5,7 @@ import type {
   PrismaClient,
 } from "@/lib/generated/prisma/client";
 import type { TenantRole } from "@/lib/generated/prisma/enums";
+import type { EventStaffRole } from "@/lib/generated/prisma/enums";
 import { AppError } from "@/lib/errors";
 
 /** Roles allowed to create / edit / publish / archive events. */
@@ -33,6 +34,30 @@ export const TENANT_MEMBER_ROLES = [
   "STAFF",
   "FINANCE",
 ] as const satisfies readonly TenantRole[];
+
+/** Roles allowed to view tenant event revenue and payment transactions. */
+export const FINANCE_ROLES = [
+  "OWNER",
+  "ADMIN",
+  "FINANCE",
+] as const satisfies readonly TenantRole[];
+
+/** Capability helpers for server-rendered UI. Server actions remain the final gate. */
+export function canManageTeam(role: TenantRole): boolean {
+  return role === "OWNER" || role === "ADMIN";
+}
+
+export function canManageEvents(role: TenantRole): boolean {
+  return (EVENT_MANAGER_ROLES as readonly TenantRole[]).includes(role);
+}
+
+export function canOperateCheckIn(role: TenantRole): boolean {
+  return (CHECK_IN_OPERATOR_ROLES as readonly TenantRole[]).includes(role);
+}
+
+export function canViewFinance(role: TenantRole): boolean {
+  return (FINANCE_ROLES as readonly TenantRole[]).includes(role);
+}
 
 /** Tenant states in which writes must be refused (billing/lifecycle). */
 const INACTIVE_TENANT_STATUSES = ["SUSPENDED", "CANCELLED", "ARCHIVED"] as const;
@@ -102,4 +127,56 @@ export async function assertTenantRole(
   }
 
   return membership.role;
+}
+
+/**
+ * Authorizes an event operation, including per-event staff assignments.
+ * Tenant STAFF is not a blanket event permission.
+ */
+export async function assertEventAccess(
+  db: DbClient,
+  params: {
+    eventId: string;
+    userId: string;
+    roles: readonly TenantRole[];
+    staffRoles?: readonly EventStaffRole[];
+  },
+): Promise<TenantRole> {
+  const event = await db.event.findFirst({
+    where: { id: params.eventId, deletedAt: null },
+    select: { tenantId: true },
+  });
+
+  if (!event) throw new AppError("EVENT_NOT_FOUND", "Event tidak ditemukan.");
+
+  const role = await assertTenantRole(db, {
+    tenantId: event.tenantId,
+    userId: params.userId,
+    roles: params.roles,
+  }).catch(async (error) => {
+    if (!params.staffRoles) throw error;
+    return assertTenantRole(db, {
+      tenantId: event.tenantId,
+      userId: params.userId,
+      roles: ["STAFF"],
+    });
+  });
+
+  if (role !== "STAFF" || !params.staffRoles) return role;
+
+  const assignment = await db.eventStaff.findFirst({
+    where: {
+      eventId: params.eventId,
+      tenantId: event.tenantId,
+      userId: params.userId,
+      role: { in: [...params.staffRoles] },
+    },
+    select: { id: true },
+  });
+
+  if (!assignment) {
+    throw new AppError("FORBIDDEN", "Anda belum ditetapkan sebagai staff event ini.");
+  }
+
+  return role;
 }

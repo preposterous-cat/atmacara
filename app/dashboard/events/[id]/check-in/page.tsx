@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { EVENT_MANAGER_ROLES } from "@/lib/auth/authorize";
+import { requireDashboardViewer } from "@/lib/auth/access";
 import { formatDateTime } from "@/lib/format";
 import type {
   AttendanceSessionMode,
@@ -30,6 +31,39 @@ const EVENT_TYPE_MODES: Record<EventType, AttendanceSessionMode> = {
   OFFLINE: "OFFLINE_QR",
   HYBRID: "HYBRID",
 };
+
+/**
+ * Check-in is meaningful before, during, and after the event, but "Hari-H"
+ * would be wrong for an event that has not started yet. The phase is derived
+ * from the event window at request time.
+ */
+function getEventPhase(startAt: string, endAt: string): {
+  label: string;
+  tone: string;
+} {
+  const start = new Date(startAt).getTime();
+  const end = new Date(endAt).getTime();
+  const now = Date.now();
+
+  if (Number.isNaN(start) || Number.isNaN(end)) {
+    return { label: "Hari-H", tone: "border-slate-200 bg-white text-slate-600" };
+  }
+
+  if (now < start) {
+    return { label: "Pra-acara", tone: "border-slate-200 bg-white text-slate-600" };
+  }
+  if (now > end) {
+    return {
+      label: "Pasca-acara",
+      tone: "border-slate-200 bg-slate-50 text-slate-600",
+    };
+  }
+
+  return {
+    label: "Hari-H",
+    tone: "border-success-border bg-success-soft text-success",
+  };
+}
 
 export default function CheckInPage({
   params,
@@ -54,6 +88,8 @@ async function CheckInSection({
 
   // Session checks and scanner stats must always be request-time values.
   await connection();
+
+  await requireDashboardViewer();
 
   const result = await getCheckInOverviewAction({ eventId: id });
 
@@ -80,6 +116,7 @@ async function CheckInSection({
   const defaultMode = EVENT_TYPE_MODES[event.type];
   const defaultSessionName = `${event.title} — Check-in`.slice(0, 120);
   const publicHref = `/${event.tenantSlug}/${event.slug}`;
+  const phase = getEventPhase(event.startAt, event.endAt);
 
   return (
     <div className="space-y-6">
@@ -92,9 +129,9 @@ async function CheckInSection({
               Check-in: {event.title}
             </h1>
             <EventStatusBadge status={event.status} />
-            <Badge variant="outline">
+            <Badge variant="outline" className={phase.tone}>
               <QrCode className="size-3" />
-              Hari-H
+              {phase.label}
             </Badge>
           </div>
           <p className="text-sm text-muted-foreground">

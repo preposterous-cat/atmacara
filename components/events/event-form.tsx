@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 
 import { createEventAction, updateEventAction } from "@/actions/event";
+import { agendaSchema, eventPartnerSchema, eventPersonSchema, organizerContactSchema } from "@/lib/event-content-schema";
 import { ImageUploadField } from "@/components/events/image-upload-field";
 import { MarkdownEditor } from "@/components/events/markdown-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -49,6 +50,13 @@ const eventTypeOptions = [
 const pricingOptions = [
   { value: "FREE", label: "Gratis" },
   { value: "PAID", label: "Berbayar" },
+] as const;
+
+const paymentMethodOptions = [
+  { value: "GATEWAY", label: "Payment gateway terhubung (BYOG)", description: "Peserta membayar otomatis melalui akun gateway milik Anda." },
+  { value: "BANK_TRANSFER", label: "Transfer bank manual", description: "Peserta transfer ke rekening Anda dan mengunggah bukti untuk diverifikasi panitia." },
+  { value: "QRIS", label: "QRIS manual", description: "Peserta membayar melalui QRIS Anda dan mengunggah bukti pembayaran." },
+  { value: "BANK_AND_QRIS", label: "Transfer bank + QRIS", description: "Peserta memilih transfer bank atau QRIS; bukti pembayaran diverifikasi panitia." },
 ] as const;
 
 const onlinePlatformValues = [
@@ -110,6 +118,13 @@ const eventFormSchema = z
     quota: z.string().trim().optional(),
     pricing: z.enum(["FREE", "PAID"]),
     price: z.string().trim().optional(),
+    paymentMethod: z.enum(["GATEWAY", "BANK_TRANSFER", "QRIS", "BANK_AND_QRIS"]),
+    bankName: z.string().trim().max(100).optional(),
+    bankAccountNumber: z.string().trim().max(40).optional(),
+    bankAccountName: z.string().trim().max(160).optional(),
+    paymentInstructions: z.string().trim().max(2000).optional(),
+    qrisImageUrl: optionalHttpUrl,
+    paymentConnectionId: z.string().uuid().nullable().optional(),
 
     isPublic: z.boolean(),
     coverImageUrl: optionalHttpUrl,
@@ -121,6 +136,10 @@ const eventFormSchema = z
       .optional(),
     meetingUrl: optionalHttpUrl,
     meetingPassword: z.string().trim().max(120).optional(),
+    eventPeople: z.array(eventPersonSchema).max(50),
+    agenda: agendaSchema,
+    organizerContact: organizerContactSchema,
+    eventPartners: z.array(eventPartnerSchema).max(50),
   })
   .superRefine((value, ctx) => {
     const start = parseJakartaDateTime(value.startAt);
@@ -174,6 +193,12 @@ const eventFormSchema = z
           path: ["price"],
         });
       }
+      const needsBank = value.paymentMethod === "BANK_TRANSFER" || value.paymentMethod === "BANK_AND_QRIS";
+      const needsQris = value.paymentMethod === "QRIS" || value.paymentMethod === "BANK_AND_QRIS";
+      if (needsBank && (!value.bankName || !value.bankAccountNumber || !value.bankAccountName)) {
+        ctx.addIssue({ code: "custom", message: "Lengkapi data rekening organizer.", path: ["bankAccountNumber"] });
+      }
+      if (needsQris && !value.qrisImageUrl) ctx.addIssue({ code: "custom", message: "Unggah gambar QRIS.", path: ["qrisImageUrl"] });
     }
   });
 
@@ -189,12 +214,24 @@ export interface EventFormDefaults {
   quota: string;
   pricing: (typeof pricingOptions)[number]["value"];
   price: string;
+  paymentMethod: "GATEWAY" | "BANK_TRANSFER" | "QRIS" | "BANK_AND_QRIS";
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountName: string;
+  paymentInstructions: string;
+  qrisImageUrl: string | null;
+  paymentConnectionId: string | null;
+  paymentConnections?: Array<{ id: string; label: string }>;
   isPublic: boolean;
   coverImageUrl: string | null;
   virtualBackgroundUrl: string | null;
   onlinePlatform: OnlinePlatformValue | "";
   meetingUrl: string;
   meetingPassword: string;
+  eventPeople: Array<{ role: "SPEAKER" | "MODERATOR" | "HOST"; name: string; position?: string | null; organization?: string | null; photoUrl?: string | null; bio?: string | null; sortOrder: number }>;
+  agenda: { mode: "NONE" | "IMAGE" | "MANUAL"; imageUrl?: string | null; items: Array<{ title: string; startTime: string; endTime: string; presenter?: string | null; sortOrder: number }> };
+  organizerContact: { name: string; organization?: string | null; email?: string | null; phone?: string | null };
+  eventPartners: Array<{ name: string; logoUrl?: string | null; websiteUrl?: string | null; sortOrder: number }>;
 }
 
 const EMPTY_DEFAULTS: EventFormDefaults = {
@@ -206,12 +243,24 @@ const EMPTY_DEFAULTS: EventFormDefaults = {
   quota: "",
   pricing: "FREE",
   price: "",
+  paymentMethod: "GATEWAY",
+  bankName: "",
+  bankAccountNumber: "",
+  bankAccountName: "",
+  paymentInstructions: "",
+  qrisImageUrl: null,
+  paymentConnectionId: null,
+  paymentConnections: [],
   isPublic: true,
   coverImageUrl: null,
   virtualBackgroundUrl: null,
   onlinePlatform: "",
   meetingUrl: "",
   meetingPassword: "",
+  eventPeople: [],
+  agenda: { mode: "NONE", imageUrl: null, items: [] },
+  organizerContact: { name: "", organization: "", email: "", phone: "" },
+  eventPartners: [],
 };
 
 /**
@@ -240,12 +289,14 @@ export function EventForm({
   eventId,
   expectedVersion,
   defaultValues,
+  paymentConnections = [],
 }: {
   mode: "create" | "edit";
   tenantId: string;
   eventId?: string;
   expectedVersion?: number;
   defaultValues?: Partial<EventFormDefaults>;
+  paymentConnections?: Array<{ id: string; label: string }>;
 }) {
   const router = useRouter();
   const [serverError, setServerError] = useState<string | null>(null);
@@ -262,8 +313,27 @@ export function EventForm({
 
   const type = useWatch({ control: form.control, name: "type" });
   const pricing = useWatch({ control: form.control, name: "pricing" });
+  const paymentMethod = useWatch({ control: form.control, name: "paymentMethod" });
+  const eventPeople = useWatch({ control: form.control, name: "eventPeople" });
+  const agenda = useWatch({ control: form.control, name: "agenda" });
+  const eventPartners = useWatch({ control: form.control, name: "eventPartners" });
   const isSubmitting = form.formState.isSubmitting;
   const showOnlineFields = type === "ONLINE" || type === "HYBRID";
+
+  function addPerson(role: "SPEAKER" | "MODERATOR" | "HOST") {
+    const people = form.getValues("eventPeople");
+    form.setValue("eventPeople", [...people, { role, name: "", position: "", organization: "", photoUrl: "", bio: "", sortOrder: people.length }]);
+  }
+
+  function addAgendaItem() {
+    const agenda = form.getValues("agenda");
+    form.setValue("agenda", { ...agenda, mode: "MANUAL", items: [...agenda.items, { title: "", startTime: "", endTime: "", presenter: "", sortOrder: agenda.items.length }] });
+  }
+
+  function addPartner() {
+    const partners = form.getValues("eventPartners");
+    form.setValue("eventPartners", [...partners, { name: "", logoUrl: "", websiteUrl: "", sortOrder: partners.length }]);
+  }
 
   async function onSubmit(values: EventFormValues) {
     setServerError(null);
@@ -279,6 +349,13 @@ export function EventForm({
       isPaid: values.pricing === "PAID",
       price: values.pricing === "PAID" ? parseIdrPrice(values.price) : 0,
       currency: "IDR",
+      paymentMethod: values.pricing === "PAID" ? values.paymentMethod : "GATEWAY",
+      bankName: values.bankName?.trim() || null,
+      bankAccountNumber: values.bankAccountNumber?.trim() || null,
+      bankAccountName: values.bankAccountName?.trim() || null,
+      paymentInstructions: values.paymentInstructions?.trim() || null,
+      qrisImageUrl: values.qrisImageUrl?.trim() || null,
+      paymentConnectionId: values.paymentConnectionId ?? null,
       timezone: "Asia/Jakarta",
       isPublic: values.isPublic,
       coverImageUrl: values.coverImageUrl?.trim() || null,
@@ -287,6 +364,32 @@ export function EventForm({
         online && values.onlinePlatform ? values.onlinePlatform : null,
       meetingUrl: online ? values.meetingUrl?.trim() || null : null,
       meetingPassword: online ? values.meetingPassword?.trim() || null : null,
+      eventPeople: values.eventPeople.map((person) => ({
+        ...person,
+        position: person.position?.trim() || null,
+        organization: person.organization?.trim() || null,
+        photoUrl: person.photoUrl?.trim() || null,
+        bio: person.bio?.trim() || null,
+      })),
+      agenda: {
+        ...values.agenda,
+        imageUrl: values.agenda.imageUrl?.trim() || null,
+        items: values.agenda.items.map((item) => ({
+          ...item,
+          presenter: item.presenter?.trim() || null,
+        })),
+      },
+      organizerContact: {
+        ...values.organizerContact,
+        organization: values.organizerContact.organization?.trim() || null,
+        email: values.organizerContact.email?.trim() || null,
+        phone: values.organizerContact.phone?.trim() || null,
+      },
+      eventPartners: values.eventPartners.map((partner) => ({
+        ...partner,
+        logoUrl: partner.logoUrl?.trim() || null,
+        websiteUrl: partner.websiteUrl?.trim() || null,
+      })),
     };
 
     try {
@@ -374,13 +477,21 @@ export function EventForm({
                     onBlur={field.onBlur}
                     disabled={isSubmitting}
                     invalid={Boolean(form.formState.errors.description)}
-                    placeholder={
-                      "Jelaskan agenda, narasumber, dan manfaat event.\n\nMendukung Markdown: **tebal**, *miring*, daftar, dan tautan."
-                    }
+                    placeholder="Jelaskan agenda, narasumber, dan manfaat event."
                   />
                   <FormDescription>
-                    Markdown didukung (tanpa HTML mentah). Maksimal 50.000
-                    karakter.
+                    <span className="block">Panduan Markdown:</span>
+                    <span className="mt-1 block">
+                      <code className="rounded bg-muted px-1 py-0.5">**teks tebal**</code>{" "}
+                      untuk <strong>teks tebal</strong>; <code className="rounded bg-muted px-1 py-0.5">*teks miring*</code>{" "}
+                      untuk <em>teks miring</em>.
+                    </span>
+                    <span className="mt-1 block">
+                      Untuk teks tautan, gunakan <code className="rounded bg-muted px-1 py-0.5">[Daftar lengkap](https://contoh.id)</code>.
+                    </span>
+                    <span className="mt-1 block">
+                      Untuk daftar, awali baris dengan <code className="rounded bg-muted px-1 py-0.5">- Poin agenda</code>. HTML mentah tidak didukung. Maksimal 50.000 karakter.
+                    </span>
                   </FormDescription>
                   <FormMessage />
                 </FormItem>
@@ -414,6 +525,9 @@ export function EventForm({
                         </SelectContent>
                       </Select>
                     </FormControl>
+                    <FormDescription>
+                      Pilih format pelaksanaan event.
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -466,6 +580,9 @@ export function EventForm({
                     <FormControl>
                       <Input type="datetime-local" {...field} />
                     </FormControl>
+                    <FormDescription>
+                      Zona waktu Asia/Jakarta (WIB).
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -499,12 +616,45 @@ export function EventForm({
                         </SelectContent>
                       </Select>
                     </FormControl>
+                    <FormDescription>
+                      Pilih apakah peserta perlu membayar tiket.
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
               />
 
               {pricing === "PAID" ? (
+                <>
+                <FormField
+                  control={form.control}
+                  name="paymentMethod"
+                  render={({ field }) => (
+                    <FormItem className="sm:col-span-2">
+                      <FormLabel>Metode pembayaran</FormLabel>
+                      <FormControl>
+                        <Select items={[...paymentMethodOptions]} value={field.value} onValueChange={(value) => value && field.onChange(value)}>
+                          <SelectTrigger className="w-full"><SelectValue placeholder="Pilih metode pembayaran" /></SelectTrigger>
+                          <SelectContent>{paymentMethodOptions.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
+                        </Select>
+                      </FormControl>
+                      <FormDescription>{paymentMethodOptions.find((option) => option.value === field.value)?.description}</FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                {paymentMethod === "GATEWAY" ? <FormField control={form.control} name="paymentConnectionId" render={({ field }) => <FormItem className="sm:col-span-2"><FormLabel>Akun Midtrans organizer</FormLabel><FormControl><Select items={paymentConnections.map((item) => ({ value: item.id, label: item.label }))} value={field.value ?? undefined} onValueChange={(value) => value && field.onChange(value)}><SelectTrigger className="w-full"><SelectValue placeholder="Pilih koneksi Midtrans" /></SelectTrigger><SelectContent>{paymentConnections.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></FormControl><FormDescription>Koneksi dibuat di Pengaturan → Payment gateway organizer.</FormDescription><FormMessage /></FormItem>} /> : null}
+                {(paymentMethod === "BANK_TRANSFER" || paymentMethod === "BANK_AND_QRIS") ? (
+                  <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2">
+                    <FormField control={form.control} name="bankName" render={({ field }) => <FormItem><FormLabel>Nama bank</FormLabel><FormControl><Input placeholder="Contoh: BCA" {...field} /></FormControl><FormMessage /></FormItem>} />
+                    <FormField control={form.control} name="bankAccountNumber" render={({ field }) => <FormItem><FormLabel>Nomor rekening</FormLabel><FormControl><Input inputMode="numeric" autoComplete="off" {...field} /></FormControl><FormMessage /></FormItem>} />
+                    <FormField control={form.control} name="bankAccountName" render={({ field }) => <FormItem><FormLabel>Nama pemilik rekening</FormLabel><FormControl><Input {...field} /></FormControl><FormMessage /></FormItem>} />
+                    <FormField control={form.control} name="paymentInstructions" render={({ field }) => <FormItem><FormLabel>Instruksi tambahan (opsional)</FormLabel><FormControl><Input placeholder="Cantumkan kode tiket pada berita transfer" {...field} /></FormControl><FormMessage /></FormItem>} />
+                  </div>
+                ) : null}
+                {(paymentMethod === "QRIS" || paymentMethod === "BANK_AND_QRIS") ? (
+                  <FormField control={form.control} name="qrisImageUrl" render={({ field }) => <FormItem className="sm:col-span-2"><FormLabel>QRIS organizer</FormLabel><FormControl><ImageUploadField tenantId={tenantId} eventId={eventId} kind="qris" value={field.value ?? null} onChange={field.onChange} alt="QRIS pembayaran event" /></FormControl><FormDescription>Unggah QRIS resmi milik organizer. Dana dibayarkan langsung ke organizer.</FormDescription><FormMessage /></FormItem>} />
+                ) : null}
                 <FormField
                   control={form.control}
                   name="price"
@@ -525,8 +675,73 @@ export function EventForm({
                     </FormItem>
                   )}
                 />
+                </>
               ) : null}
             </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="border-b">
+            <CardTitle>Pengisi event</CardTitle>
+            <CardDescription>Tambahkan host, moderator, dan narasumber yang akan tampil di halaman event.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 pt-4">
+            {eventPeople.map((person, index) => (
+              <div key={`${person.role}-${index}`} className="rounded-xl border border-line p-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="grid gap-1.5 text-sm font-medium text-forest-ink">Peran<select {...form.register(`eventPeople.${index}.role`)} className="h-10 rounded-lg border border-line bg-paper-white px-3 text-sm"><option value="HOST">Host</option><option value="MODERATOR">Moderator</option><option value="SPEAKER">Narasumber</option></select></label>
+                  <label className="grid gap-1.5 text-sm font-medium text-forest-ink">Nama<input {...form.register(`eventPeople.${index}.name`)} placeholder="Nama lengkap" className="h-10 rounded-lg border border-line px-3 text-sm" /></label>
+                  <label className="grid gap-1.5 text-sm font-medium text-forest-ink">Jabatan<input {...form.register(`eventPeople.${index}.position`)} placeholder="Contoh: Peneliti Konservasi" className="h-10 rounded-lg border border-line px-3 text-sm" /></label>
+                  <label className="grid gap-1.5 text-sm font-medium text-forest-ink">Organisasi<input {...form.register(`eventPeople.${index}.organization`)} placeholder="Nama organisasi (opsional)" className="h-10 rounded-lg border border-line px-3 text-sm" /></label>
+                  <div className="sm:col-span-2"><FormLabel>Foto (opsional)</FormLabel><ImageUploadField tenantId={tenantId} eventId={eventId} kind="event-person" value={person.photoUrl ?? null} onChange={(url) => form.setValue(`eventPeople.${index}.photoUrl`, url)} alt={`Foto ${person.name || "pengisi event"}`} aspect="wide" /></div>
+                </div>
+                <button type="button" onClick={() => form.setValue("eventPeople", eventPeople.filter((_, itemIndex) => itemIndex !== index).map((item, itemIndex) => ({ ...item, sortOrder: itemIndex })))} className="mt-3 text-sm font-medium text-plum hover:underline">Hapus</button>
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2">
+              {(["HOST", "MODERATOR", "SPEAKER"] as const).map((role) => (
+                <button
+                  key={role}
+                  type="button"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    addPerson(role);
+                  }}
+                  className="inline-flex h-10 items-center justify-center rounded-[29px] border border-forest-ink bg-transparent px-4 text-sm font-medium text-forest-ink transition-colors hover:bg-meadow"
+                >
+                  + {role === "HOST" ? "Host" : role === "MODERATOR" ? "Moderator" : "Narasumber"}
+                </button>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="border-b"><CardTitle>Agenda / rundown <span className="text-sm font-normal text-muted-foreground">(opsional)</span></CardTitle><CardDescription>Pilih gambar rundown atau susun agenda secara manual.</CardDescription></CardHeader>
+          <CardContent className="space-y-4 pt-4">
+            <div className="flex flex-wrap gap-2">
+              {(["NONE", "IMAGE", "MANUAL"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    form.setValue("agenda.mode", mode);
+                  }}
+                  className={cn(
+                    "inline-flex h-10 items-center justify-center rounded-[29px] border px-4 text-sm font-medium transition-colors",
+                    agenda.mode === mode
+                      ? "border-deep-teal bg-meadow text-deep-forest"
+                      : "border-forest-ink bg-transparent text-forest-ink hover:bg-meadow",
+                  )}
+                >
+                  {mode === "NONE" ? "Tidak ada" : mode === "IMAGE" ? "Upload gambar" : "Input manual"}
+                </button>
+              ))}
+            </div>
+            {agenda.mode === "IMAGE" ? <div><FormLabel>Gambar rundown</FormLabel><ImageUploadField tenantId={tenantId} eventId={eventId} kind="agenda" value={agenda.imageUrl ?? null} onChange={(url) => form.setValue("agenda.imageUrl", url)} alt="Rundown event" aspect="wide" /></div> : null}
+            {agenda.mode === "MANUAL" ? <div className="space-y-3">{agenda.items.map((item, index) => <div key={index} className="grid gap-3 rounded-lg border border-line p-3 sm:grid-cols-[1fr_1fr_2fr_2fr_auto]"><input {...form.register(`agenda.items.${index}.startTime`)} type="time" aria-label="Jam mulai" className="h-10 rounded-lg border border-line px-2 text-sm" /><input {...form.register(`agenda.items.${index}.endTime`)} type="time" aria-label="Jam selesai" className="h-10 rounded-lg border border-line px-2 text-sm" /><input {...form.register(`agenda.items.${index}.title`)} placeholder="Nama agenda" className="h-10 rounded-lg border border-line px-3 text-sm" /><input {...form.register(`agenda.items.${index}.presenter`)} placeholder="Pengisi" className="h-10 rounded-lg border border-line px-3 text-sm" /><button type="button" onClick={() => form.setValue("agenda.items", agenda.items.filter((_, itemIndex) => itemIndex !== index).map((row, rowIndex) => ({ ...row, sortOrder: rowIndex })))} className="text-sm text-plum hover:underline">Hapus</button></div>)}<button type="button" onClick={(event) => { event.preventDefault(); addAgendaItem(); }} className="inline-flex h-10 items-center justify-center rounded-[29px] border border-forest-ink bg-transparent px-4 text-sm font-medium text-forest-ink hover:bg-meadow">+ Tambah agenda</button></div> : null}
           </CardContent>
         </Card>
 
@@ -626,6 +841,9 @@ export function EventForm({
                         </SelectContent>
                       </Select>
                     </FormControl>
+                    <FormDescription>
+                      Pilih layanan yang digunakan untuk meeting.
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -684,6 +902,24 @@ export function EventForm({
         ) : null}
 
         <Card>
+          <CardHeader className="border-b"><CardTitle>Kontak penyelenggara</CardTitle><CardDescription>Kontak ini membantu peserta mendapatkan bantuan terkait event.</CardDescription></CardHeader>
+          <CardContent className="grid gap-4 pt-4 sm:grid-cols-2">
+            <label className="grid gap-1.5 text-sm font-medium text-forest-ink">Nama kontak<input {...form.register("organizerContact.name")} placeholder="Nama PIC" className="h-10 rounded-lg border border-line px-3 text-sm" /></label>
+            <label className="grid gap-1.5 text-sm font-medium text-forest-ink">Organisasi<input {...form.register("organizerContact.organization")} placeholder="Nama organisasi" className="h-10 rounded-lg border border-line px-3 text-sm" /></label>
+            <label className="grid gap-1.5 text-sm font-medium text-forest-ink">Email<input {...form.register("organizerContact.email")} type="email" placeholder="kontak@organisasi.id" className="h-10 rounded-lg border border-line px-3 text-sm" /></label>
+            <label className="grid gap-1.5 text-sm font-medium text-forest-ink">Telepon / WhatsApp<input {...form.register("organizerContact.phone")} placeholder="08..." className="h-10 rounded-lg border border-line px-3 text-sm" /></label>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="border-b"><CardTitle>Sponsor / partner <span className="text-sm font-normal text-muted-foreground">(opsional)</span></CardTitle><CardDescription>Tampilkan dukungan sponsor atau partner di halaman event.</CardDescription></CardHeader>
+          <CardContent className="space-y-4 pt-4">
+            {eventPartners.map((partner, index) => <div key={index} className="grid gap-3 rounded-lg border border-line p-4 sm:grid-cols-2"><input {...form.register(`eventPartners.${index}.name`)} placeholder="Nama sponsor / partner" className="h-10 rounded-lg border border-line px-3 text-sm" /><input {...form.register(`eventPartners.${index}.logoUrl`)} type="url" placeholder="URL logo (opsional)" className="h-10 rounded-lg border border-line px-3 text-sm" /><input {...form.register(`eventPartners.${index}.websiteUrl`)} type="url" placeholder="Website (opsional)" className="h-10 rounded-lg border border-line px-3 text-sm" /><button type="button" onClick={() => form.setValue("eventPartners", eventPartners.filter((_, itemIndex) => itemIndex !== index).map((item, itemIndex) => ({ ...item, sortOrder: itemIndex })))} className="text-left text-sm text-plum hover:underline">Hapus partner</button></div>)}
+            <button type="button" onClick={(event) => { event.preventDefault(); addPartner(); }} className="inline-flex h-10 items-center justify-center rounded-[29px] border border-forest-ink bg-transparent px-4 text-sm font-medium text-forest-ink hover:bg-meadow">+ Tambah sponsor / partner</button>
+          </CardContent>
+        </Card>
+
+        <Card>
           <CardHeader className="border-b">
             <CardTitle>Visibilitas</CardTitle>
             <CardDescription>
@@ -728,7 +964,7 @@ export function EventForm({
             type="button"
             variant="outline"
             onClick={() =>
-              router.push(isEdit && eventId ? `/dashboard/events/${eventId}` : "/dashboard")
+              router.push(isEdit && eventId ? `/dashboard/events/${eventId}` : "/dashboard/events")
             }
             disabled={isSubmitting}
           >

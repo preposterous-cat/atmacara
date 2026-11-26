@@ -11,26 +11,25 @@ const STATUS_LABELS: Record<EventStatus, string> = {
   ARCHIVED: "Diarsipkan",
 };
 
-type BadgeVariant =
-  | "default"
-  | "secondary"
-  | "destructive"
-  | "outline"
-  | "ghost"
-  | "link";
-
-const STATUS_VARIANTS: Record<EventStatus, BadgeVariant> = {
-  DRAFT: "secondary",
-  PUBLISHED: "default",
-  REGISTRATION_CLOSED: "outline",
-  ONGOING: "default",
-  COMPLETED: "outline",
-  CANCELLED: "destructive",
-  ARCHIVED: "outline",
+/**
+ * Operational tones for organizers: published sits on meadow, ongoing on sage,
+ * closed registration on buttercream, cancelled on petal, and everything else
+ * stays neutral so the list never looks alarmist.
+ */
+const STATUS_TONES: Record<EventStatus, string> = {
+  DRAFT: "border-line bg-parchment text-stone",
+  PUBLISHED: "border-forest-ink/15 bg-meadow text-deep-forest",
+  REGISTRATION_CLOSED: "border-saffron/25 bg-buttercream text-saffron",
+  ONGOING: "border-deep-forest/25 bg-sage-glow text-deep-forest",
+  COMPLETED: "border-line bg-paper-white text-stone",
+  CANCELLED: "border-danger-border bg-danger-soft text-danger",
+  ARCHIVED: "border-line bg-paper-white text-mist",
 };
 
 export function EventStatusBadge({ status }: { status: EventStatus }) {
   return (
-    <Badge variant={STATUS_VARIANTS[status]}>{STATUS_LABELS[status]}</Badge>
+    <Badge variant="outline" className={STATUS_TONES[status]}>
+      {STATUS_LABELS[status]}
+    </Badge>
   );
 }

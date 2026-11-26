@@ -6,10 +6,14 @@ import { ChevronLeft, CircleAlert } from "lucide-react";
 
 import { getEventAction } from "@/actions/event";
 import { EventForm } from "@/components/events/event-form";
+import type { EventFormDefaults } from "@/components/events/event-form";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { buttonVariants } from "@/components/ui/button";
+import { requireDashboardViewer } from "@/lib/auth/access";
+import { canManageEvents } from "@/lib/auth/authorize";
 import { formatDateTimeLocal } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { prisma } from "@/lib/prisma";
 
 export const metadata: Metadata = {
   title: "Edit Event",
@@ -58,6 +62,18 @@ async function EditEventSection({
   const { id } = await params;
   await connection();
 
+  const { tenant } = await requireDashboardViewer();
+
+  if (!canManageEvents(tenant.role)) {
+    return (
+      <Alert variant="destructive">
+        <CircleAlert className="size-4" />
+        <AlertTitle>Akses edit dibatasi</AlertTitle>
+        <AlertDescription>Role Anda tidak memiliki izin untuk mengubah event.</AlertDescription>
+      </Alert>
+    );
+  }
+
   const result = await getEventAction({ eventId: id });
 
   if (!result.success) {
@@ -83,6 +99,7 @@ async function EditEventSection({
   }
 
   const event = result.data;
+  const paymentConnections = await prisma.paymentConnection.findMany({ where: { tenantId: event.tenantId, provider: "MIDTRANS", status: "CONNECTED" }, select: { id: true, label: true } });
 
   return (
     <EventForm
@@ -90,6 +107,7 @@ async function EditEventSection({
       tenantId={event.tenantId}
       eventId={event.id}
       expectedVersion={event.version}
+      paymentConnections={paymentConnections}
       defaultValues={{
         title: event.title,
         description: event.description ?? "",
@@ -99,12 +117,23 @@ async function EditEventSection({
         quota: event.quota === null ? "" : String(event.quota),
         pricing: event.isPaid ? "PAID" : "FREE",
         price: event.isPaid ? String(Number(event.price)) : "",
+        paymentMethod: event.paymentMethod,
+        bankName: event.bankName ?? "",
+        bankAccountNumber: event.bankAccountNumber ?? "",
+        bankAccountName: event.bankAccountName ?? "",
+        paymentInstructions: event.paymentInstructions ?? "",
+        qrisImageUrl: event.qrisImageUrl,
+        paymentConnectionId: event.paymentConnectionId,
         isPublic: event.isPublic,
         coverImageUrl: event.coverImageUrl,
         virtualBackgroundUrl: event.virtualBackgroundUrl,
         onlinePlatform: event.onlinePlatform ?? "",
         meetingUrl: event.meetingUrl ?? "",
         meetingPassword: event.meetingPassword ?? "",
+        eventPeople: event.eventPeople as EventFormDefaults["eventPeople"],
+        agenda: (event.agenda ?? { mode: "NONE", imageUrl: null, items: [] }) as EventFormDefaults["agenda"],
+        organizerContact: (event.organizerContact ?? { name: "", organization: "", email: "", phone: "" }) as EventFormDefaults["organizerContact"],
+        eventPartners: event.eventPartners as EventFormDefaults["eventPartners"],
       }}
     />
   );

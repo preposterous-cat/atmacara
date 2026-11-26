@@ -72,8 +72,11 @@ export async function updateSession(request: NextRequest) {
   // redirect. The page re-checks the session and redirects on its own.
   const isMyTickets =
     pathname === "/my-tickets" || pathname.startsWith("/my-tickets/");
+  // Platform console. Role checks (SUPER_ADMIN) need the database, so they stay
+  // in the page/service layer; the proxy only keeps anonymous visitors out.
+  const isAdmin = pathname === "/admin" || pathname.startsWith("/admin/");
 
-  if ((isDashboard || isMyTickets) && !isAuthenticated) {
+  if ((isDashboard || isMyTickets || isAdmin) && !isAuthenticated) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
     loginUrl.search = "";

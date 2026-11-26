@@ -23,14 +23,15 @@ export function TicketQr({
   size?: number;
 }) {
   return (
-    <div className="rounded-xl bg-white p-3 shadow-xs ring-1 ring-foreground/10">
+    <div className="rounded-xl bg-paper-white p-4 shadow-paper">
       <QRCodeSVG
+        data-ticket-qr
         value={value}
         size={size}
         level="M"
         marginSize={2}
         bgColor="#ffffff"
-        fgColor="#111111"
+        fgColor="#001f1f"
         title={label}
         aria-label={label}
         className="block h-auto w-full max-w-full"
