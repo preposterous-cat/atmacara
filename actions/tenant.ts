@@ -28,7 +28,7 @@ export async function switchTenantAction(input: { tenantId: string }) {
   if (!membership) throw new Error("Anda tidak memiliki akses ke workspace ini.");
 
   const cookieStore = await cookies();
-  cookieStore.set(`eventra-active-tenant-${user.id}`, tenantId, {
+  cookieStore.set(`atmacara-active-tenant-${user.id}`, tenantId, {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",

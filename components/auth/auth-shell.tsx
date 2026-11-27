@@ -41,7 +41,7 @@ export function AuthShell({
               </span>
             </span>
             <span className="font-heading text-[17px] font-medium tracking-tight text-forest-ink">
-              eventra
+              atmacara
             </span>
           </Link>
 
@@ -105,7 +105,7 @@ function AuthBrandPanel() {
           <PetalMark className="size-5" />
         </span>
         <span className="text-[15px] font-medium text-forest-ink">
-          Ruang kerja Eventra
+          Ruang kerja Atmacara
         </span>
       </div>
 
@@ -120,7 +120,7 @@ function AuthBrandPanel() {
           ))}
         </div>
         <blockquote className="mt-3 font-heading text-[19px] leading-[1.45] font-medium text-forest-ink">
-          &ldquo;Eventra mengubah pekerjaan panitia yang biasanya berhari-hari
+          &ldquo;Atmacara mengubah pekerjaan panitia yang biasanya berhari-hari
           menjadi satu alur yang rapi. Semua tim kini bekerja dari data yang
           sama.&rdquo;
         </blockquote>

@@ -10,7 +10,7 @@ const MIDTRANS_SANDBOX_URL = "https://app.sandbox.midtrans.com/snap/v1/transacti
 const MIDTRANS_PRODUCTION_URL = "https://app.midtrans.com/snap/v1/transactions";
 
 function orderId(registrationId: string) {
-  return `eventra-${registrationId}`;
+  return `atmacara-${registrationId}`;
 }
 
 export async function createMidtransPayment(registrationId: string, qrToken: string) {

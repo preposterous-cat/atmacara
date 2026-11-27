@@ -80,7 +80,7 @@ export default function PublicEventPage({
             className="flex items-center gap-2 font-heading text-sm font-medium text-forest-ink"
           >
             <PetalMark className="size-6" />
-            Eventra
+            Atmacara
           </Link>
           <div className="flex items-center gap-3">
             <span className="hidden text-xs text-mist sm:inline">
@@ -113,7 +113,7 @@ export default function PublicEventPage({
       </main>
 
       <footer className="border-t border-line py-4">
-        <p className="text-center text-xs text-mist">Dikelola dengan Eventra</p>
+        <p className="text-center text-xs text-mist">Dikelola dengan Atmacara</p>
       </footer>
     </div>
   );

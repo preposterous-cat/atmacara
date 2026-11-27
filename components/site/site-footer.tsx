@@ -42,7 +42,7 @@ export function SiteFooter() {
             <Link href="/" className="flex items-center gap-2.5">
               <PetalMark className="size-8" />
               <span className="font-heading text-lg font-medium tracking-tight text-forest-ink">
-                eventra
+                atmacara
               </span>
             </Link>
             <p className="text-sm leading-relaxed text-lichen-gray">
@@ -98,7 +98,7 @@ export function SiteFooter() {
 
       <div className="border-t border-line">
         <div className="mx-auto flex w-full max-w-[1200px] flex-col items-center justify-between gap-2 px-5 py-6 text-xs text-mist sm:flex-row">
-          <p>© 2026 Eventra. Platform manajemen event instansi &amp; korporasi.</p>
+          <p>© 2026 Atmacara. Platform manajemen event instansi &amp; korporasi.</p>
           <p className="tracking-[0.08em] uppercase">
             Dibangun untuk acara yang tertata dan mudah ditelusuri.
           </p>

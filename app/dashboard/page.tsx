@@ -408,7 +408,7 @@ async function getActivityItems(tenantId: string): Promise<ActivityItem[]> {
   const activities: ActivityItem[] = [
     ...events.map((event) => ({
       id: `event-${event.id}`,
-      name: event.createdBy?.name ?? "Pengguna Eventra",
+      name: event.createdBy?.name ?? "Pengguna Atmacara",
       avatarUrl: event.createdBy?.avatarUrl ?? null,
       action: `membuat event baru${event.title ? ` · ${event.title}` : ""}`,
       timestamp: event.createdAt.toISOString(),

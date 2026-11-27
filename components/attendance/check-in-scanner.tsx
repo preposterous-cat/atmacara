@@ -44,7 +44,7 @@ import type {
  * a constant id is safe and avoids React `useId` characters that break the
  * library's internal `getElementById` lookups.
  */
-const READER_ELEMENT_ID = "eventra-qr-reader";
+const READER_ELEMENT_ID = "atmacara-qr-reader";
 const FEED_LIMIT = 25;
 /** Ignore the same QR re-decoded by the camera within this window. */
 const CAMERA_DEDUPE_MS = 8_000;

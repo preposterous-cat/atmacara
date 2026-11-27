@@ -45,7 +45,7 @@ export const WORKSPACE_PAGES: readonly WorkspaceSearchItem[] = [
   {
     id: "page:home",
     title: "Situs publik",
-    description: "Halaman utama Eventra",
+    description: "Halaman utama Atmacara",
     href: "/",
     kind: "page",
   },

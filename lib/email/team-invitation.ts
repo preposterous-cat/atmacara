@@ -78,7 +78,7 @@ function buildInvitationText(
   expires: string,
 ): string {
   return [
-    `Anda diundang ke ${input.tenantName} di Eventra.`,
+    `Anda diundang ke ${input.tenantName} di Atmacara.`,
     `Role: ${input.roleLabel}`,
     `Terima undangan: ${input.inviteUrl}`,
     `Tautan berlaku sampai ${expires}.`,
@@ -97,7 +97,7 @@ function buildInvitationHtml(
 <html lang="id">
   <body style="margin:0;background:#f4f1e8;color:#173d38;font-family:Arial,sans-serif;line-height:1.6">
     <div style="max-width:560px;margin:32px auto;padding:32px;background:#fffdf8;border:1px solid #d9dfd5;border-radius:16px">
-      <p style="margin:0 0 20px;color:#23635a;font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase">EVENTRA</p>
+      <p style="margin:0 0 20px;color:#23635a;font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase">ATMACARA</p>
       <h1 style="margin:0 0 12px;font-size:26px">Anda diundang ke ruang kerja</h1>
       <p style="margin:0 0 20px;color:#5d706d">Anda diundang untuk bergabung ke <strong>${escapedName}</strong> sebagai <strong>${escapedRole}</strong>.</p>
       <p style="margin:28px 0"><a href="${escapedUrl}" style="display:inline-block;padding:12px 20px;background:#173d38;color:#fff;text-decoration:none;border-radius:8px;font-weight:700">Terima undangan</a></p>

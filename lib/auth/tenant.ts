@@ -37,7 +37,7 @@ export async function getDashboardTenant(): Promise<DashboardTenant | null> {
     },
   };
   const cookieStore = await cookies();
-  const activeTenantId = cookieStore.get(`eventra-active-tenant-${user.id}`)?.value;
+  const activeTenantId = cookieStore.get(`atmacara-active-tenant-${user.id}`)?.value;
   const selected = activeTenantId
     ? await prisma.membership.findFirst({
         where: { ...activeMembershipWhere, tenantId: activeTenantId },

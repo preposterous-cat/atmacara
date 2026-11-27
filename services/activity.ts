@@ -51,7 +51,7 @@ export async function getTenantActivity(params: {
     ...events.map((event) => ({
       id: `event-${event.id}`,
       kind: "event" as const,
-      name: event.createdBy?.name ?? "Pengguna Eventra",
+      name: event.createdBy?.name ?? "Pengguna Atmacara",
       avatarUrl: event.createdBy?.avatarUrl ?? null,
       action: `membuat event baru${event.title ? ` · ${event.title}` : ""}`,
       timestamp: event.createdAt.toISOString(),

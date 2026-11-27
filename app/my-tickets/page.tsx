@@ -40,7 +40,7 @@ export default function MyTicketsPage() {
             className="flex items-center gap-2.5 font-heading text-base font-medium text-forest-ink"
           >
             <PetalMark className="size-7" />
-            Eventra
+            Atmacara
           </Link>
           <nav className="flex items-center gap-1.5">
             <Link
@@ -78,7 +78,7 @@ export default function MyTicketsPage() {
       </main>
 
       <footer className="border-t border-line py-4">
-        <p className="text-center text-xs text-mist">Dikelola dengan Eventra</p>
+        <p className="text-center text-xs text-mist">Dikelola dengan Atmacara</p>
       </footer>
     </div>
   );

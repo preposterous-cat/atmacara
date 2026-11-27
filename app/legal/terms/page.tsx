@@ -9,14 +9,14 @@ const SECTIONS = [
     title: "Akun dan ruang kerja",
     body: [
       "Setiap akun organizer terhubung ke satu ruang kerja instansi. Pemilik ruang kerja bertanggung jawab atas undangan anggota, peran, dan akses yang diberikan.",
-      "Jaga kerahasiaan kredensial akun Anda. Beri tahu tim Eventra jika ada akses yang tidak Anda kenali.",
+      "Jaga kerahasiaan kredensial akun Anda. Beri tahu tim Atmacara jika ada akses yang tidak Anda kenali.",
     ],
   },
   {
     title: "Konten dan data event",
     body: [
       "Penyelenggara bertanggung jawab atas kebenaran informasi event, termasuk jadwal, lokasi, harga, kuota, dan materi yang dipublikasikan.",
-      "Eventra menyediakan alat untuk mengelola pendaftaran, tiket, kehadiran, sertifikat, dan laporan. Keputusan operasional tetap berada pada penyelenggara.",
+      "Atmacara menyediakan alat untuk mengelola pendaftaran, tiket, kehadiran, sertifikat, dan laporan. Keputusan operasional tetap berada pada penyelenggara.",
     ],
   },
   {
@@ -42,7 +42,7 @@ const SECTIONS = [
   {
     title: "Kontak",
     body: [
-      "Pertanyaan tentang ketentuan ini dapat disampaikan melalui kanal dukungan yang tercantum di halaman utama Eventra.",
+      "Pertanyaan tentang ketentuan ini dapat disampaikan melalui kanal dukungan yang tercantum di halaman utama Atmacara.",
     ],
   },
 ] as const;
@@ -56,7 +56,7 @@ export default function TermsPage() {
           Ketentuan Layanan
         </h1>
         <p className="max-w-2xl text-sm leading-relaxed text-lichen-gray">
-          Ringkasan aturan penggunaan Eventra untuk penyelenggara, panitia, dan
+          Ringkasan aturan penggunaan Atmacara untuk penyelenggara, panitia, dan
           peserta event.
         </p>
         <p className="text-xs text-mist">Terakhir diperbarui: 18 November 2026</p>

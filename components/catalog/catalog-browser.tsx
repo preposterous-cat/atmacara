@@ -399,7 +399,7 @@ function CatalogCard({ event }: { event: PublicCatalogEvent }) {
                 <CalendarDays className="size-5" />
               </span>
               <span className="text-[10px] font-medium tracking-[0.22em] text-mist uppercase">
-                Eventra
+                Atmacara
               </span>
             </div>
           </div>

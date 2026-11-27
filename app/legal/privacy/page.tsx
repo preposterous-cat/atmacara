@@ -50,7 +50,7 @@ const SECTIONS = [
   {
     title: "Kontak",
     body: [
-      "Pertanyaan tentang kebijakan ini dapat disampaikan melalui kanal dukungan yang tercantum di halaman utama Eventra.",
+      "Pertanyaan tentang kebijakan ini dapat disampaikan melalui kanal dukungan yang tercantum di halaman utama Atmacara.",
     ],
   },
 ] as const;
@@ -64,7 +64,7 @@ export default function PrivacyPage() {
           Kebijakan Privasi
         </h1>
         <p className="max-w-2xl text-sm leading-relaxed text-lichen-gray">
-          Ringkasan data yang diproses Eventra dan cara kami menjaganya.
+          Ringkasan data yang diproses Atmacara dan cara kami menjaganya.
         </p>
         <p className="text-xs text-mist">Terakhir diperbarui: 18 November 2026</p>
       </header>

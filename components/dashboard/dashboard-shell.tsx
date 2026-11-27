@@ -99,7 +99,7 @@ export function DashboardShell({
               onClick={closeDrawer}
               className="block font-heading text-[15px] leading-tight font-medium text-white"
             >
-              Eventra
+              Atmacara
             </Link>
             <p className="truncate text-[11px] leading-tight text-white/50">
               Ruang kerja panitia

@@ -15,8 +15,8 @@ const dmSans = DM_Sans({
 
 export const metadata: Metadata = {
   title: {
-    default: "Eventra | Platform Manajemen Event Instansi & Korporasi",
-    template: "%s | Eventra",
+    default: "Atmacara | Platform Manajemen Event Instansi & Korporasi",
+    template: "%s | Atmacara",
   },
   description:
     "Platform manajemen webinar, konferensi, dan acara organisasi: kuota terjaga otomatis, tiket QR, sertifikat digital, dan laporan siap unduh untuk instansi, kampus, maupun korporasi.",

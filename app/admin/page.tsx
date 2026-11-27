@@ -81,7 +81,7 @@ export default function AdminPage() {
               className="flex items-center gap-2 font-heading text-base font-medium text-forest-ink"
             >
               <PetalMark className="size-6" />
-              Eventra
+              Atmacara
             </Link>
             <Badge variant="secondary" className="gap-1">
               <ShieldCheck className="size-3" />

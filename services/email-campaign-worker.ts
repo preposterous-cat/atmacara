@@ -101,7 +101,7 @@ async function sendRecipient(input: { campaignId: string; apiKey: string; from: 
   let attempts = 0;
   for (let attempt = 1; attempt <= 3; attempt += 1) try {
     attempts = attempt;
-    const response = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json", "Idempotency-Key": `eventra-campaign-recipient:${input.campaignId}:${input.email}` }, body: JSON.stringify({ from: input.fromName ? `${input.fromName} <${input.from}>` : input.from, to: [input.email], subject: input.subject, html: input.bodyHtml, text: input.bodyText ?? undefined, reply_to: input.replyTo ?? undefined }), cache: "no-store" });
+    const response = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json", "Idempotency-Key": `atmacara-campaign-recipient:${input.campaignId}:${input.email}` }, body: JSON.stringify({ from: input.fromName ? `${input.fromName} <${input.from}>` : input.from, to: [input.email], subject: input.subject, html: input.bodyHtml, text: input.bodyText ?? undefined, reply_to: input.replyTo ?? undefined }), cache: "no-store" });
     const classification = classifyProviderStatus(response.status);
     if (classification === "sent") return { ok: true as const, attempts: attempt };
     lastError = classification === "retryable" ? `Provider sementara tidak tersedia (${response.status}).` : `Provider menolak pengiriman (${response.status}).`;

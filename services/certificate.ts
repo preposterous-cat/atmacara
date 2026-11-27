@@ -682,7 +682,7 @@ export async function generateCertificatePdf(
   pdf.setTitle(`Sertifikat ${registration.event.title}`);
   pdf.setAuthor(registration.event.tenant.name);
   pdf.setSubject("Sertifikat keikutsertaan");
-  pdf.setCreator("Eventra");
+  pdf.setCreator("Atmacara");
 
   const background =
     imageType === "png"

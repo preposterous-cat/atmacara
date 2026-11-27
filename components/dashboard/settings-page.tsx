@@ -373,7 +373,7 @@ function WorkspaceSettings({
         <Field label="Zona waktu"><select disabled={disabled} value={value.timezone} onChange={(event) => update("timezone", event.target.value)} className={inputClass}>{TENANT_TIMEZONES.map((timezone) => <option key={timezone} value={timezone}>{timezone}</option>)}</select></Field>
         <Field label="Locale"><select disabled={disabled} value={value.locale} onChange={(event) => update("locale", event.target.value)} className={inputClass}><option value="id-ID">Bahasa Indonesia</option><option value="en-US">English</option></select></Field>
         <Field label="Email support"><input disabled={disabled} type="email" value={value.supportEmail ?? ""} onChange={(event) => update("supportEmail", event.target.value || null)} placeholder="support@organisasi.id" className={inputClass} /></Field>
-        <Field label="Nama pengirim email"><input disabled={disabled} value={value.emailFromName ?? ""} onChange={(event) => update("emailFromName", event.target.value || null)} placeholder="Eventra" className={inputClass} /></Field>
+        <Field label="Nama pengirim email"><input disabled={disabled} value={value.emailFromName ?? ""} onChange={(event) => update("emailFromName", event.target.value || null)} placeholder="Atmacara" className={inputClass} /></Field>
         <Field label="Alamat pengirim email"><input disabled={disabled} type="email" value={value.emailFromEmail ?? ""} onChange={(event) => update("emailFromEmail", event.target.value || null)} placeholder="noreply@organisasi.id" className={inputClass} /></Field>
       </div>
     </div>

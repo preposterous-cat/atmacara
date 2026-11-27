@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 export const metadata: Metadata = {
   title: "Platform Manajemen Event Instansi & Korporasi",
   description:
-    "Eventra mengelola pendaftaran, kuota, check-in QR, sertifikat digital, dan laporan kegiatan untuk webinar, konferensi, dan acara organisasi.",
+    "Atmacara mengelola pendaftaran, kuota, check-in QR, sertifikat digital, dan laporan kegiatan untuk webinar, konferensi, dan acara organisasi.",
 };
 
 const NAV_LINKS = [
@@ -287,7 +287,7 @@ function Logo() {
     <Link href="/" className="flex items-center gap-2.5">
       <PetalMark className="size-8" />
       <span className="font-heading text-lg font-medium tracking-tight text-forest-ink">
-        eventra
+        atmacara
       </span>
     </Link>
   );
@@ -858,7 +858,7 @@ function renderFlowMock(step: string) {
           <div className="mt-3 flex items-center gap-2 rounded-lg bg-parchment px-3 py-2.5">
             <Link2 className="size-4 shrink-0 text-deep-forest" />
             <span className="min-w-0 flex-1 truncate font-mono text-xs text-lichen-gray">
-              eventra.id/instansi-anda/nama-acara
+              atmacara.id/instansi-anda/nama-acara
             </span>
             <span className="rounded-full bg-meadow px-2 py-1 text-[10px] font-medium text-forest-ink">
               Salin
